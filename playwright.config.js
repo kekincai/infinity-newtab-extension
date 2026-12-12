@@ -1,7 +1,7 @@
 const { defineConfig } = require('@playwright/test');
 
 module.exports = defineConfig({
-    testDir: './tests/e2e',
+    testDir: './tests',
     timeout: 30000,
     expect: { timeout: 5000 },
     fullyParallel: false,
@@ -10,7 +10,7 @@ module.exports = defineConfig({
     outputDir: 'test-results',
     use: {
         baseURL: 'http://127.0.0.1:4173',
-        channel: 'chrome',
+        channel: process.env.PLAYWRIGHT_CHANNEL || 'chrome',
         // Chrome's new headless mode composites SVG backdrop filters and runs WebGPU, so the
         // refraction pixel test and the HDR rim test run without opening a window.
         headless: true,
@@ -18,16 +18,12 @@ module.exports = defineConfig({
         screenshot: 'off',
         trace: 'retain-on-failure'
     },
-    webServer: {
-        command: 'node tests/e2e/server.js',
-        url: 'http://127.0.0.1:4173/newtab.html',
-        reuseExistingServer: false,
-        timeout: 10000
-    },
     projects: [
         {
             name: 'desktop-chrome',
+            testDir: './tests/e2e',
             use: { viewport: { width: 1440, height: 1000 } }
-        }
+        },
+        { name: 'manifest', testDir: './tests/native' }
     ]
 });

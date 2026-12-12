@@ -52,6 +52,8 @@ class InfinityNewTabApp extends HTMLElement {
             // Every page-wide listener shares one signal, so disconnecting removes them all.
             this.listeners = new AbortController();
             const { signal } = this.listeners;
+            if (appStore.warning) notify(appStore.warning, 'error', 10000);
+            appStore.addEventListener('warning', () => notify(appStore.warning, 'error', 10000), { signal });
             appStore.addEventListener('change', this.onStoreChange, { signal });
             window.addEventListener('keydown', this.onKeyDown, { signal });
             window.addEventListener('dragover', this.onFileDragOver, { signal });
@@ -72,6 +74,8 @@ class InfinityNewTabApp extends HTMLElement {
     }
 
     private render(): void {
+        this.addEventListener('wallpaper-error', this.onWallpaperError as EventListener);
+        this.addEventListener('wallpaper-tone', this.onWallpaperTone as EventListener);
         this.innerHTML = `
             <wallpaper-surface></wallpaper-surface>
             <div class="home">
@@ -84,6 +88,7 @@ class InfinityNewTabApp extends HTMLElement {
                     <dashboard-header></dashboard-header>
                     <search-box></search-box>
                 </main>
+                <backup-toast></backup-toast>
                 <footer class="home-footer">
                     <bookmark-index></bookmark-index>
                     <wallpaper-badge></wallpaper-badge>
@@ -91,13 +96,10 @@ class InfinityNewTabApp extends HTMLElement {
             </div>
             <settings-panel></settings-panel>
             <bookmark-dialog></bookmark-dialog>
-            <backup-toast></backup-toast>
             <glass-system></glass-system>
         `;
         this.querySelector('.settings-trigger')?.addEventListener('click', () => this.settings?.open());
         this.querySelector('.shuffle-wallpaper')?.addEventListener('click', (event) => void this.shuffleWallpaper(event.currentTarget as HTMLButtonElement));
-        this.addEventListener('wallpaper-error', this.onWallpaperError as EventListener);
-        this.addEventListener('wallpaper-tone', this.onWallpaperTone as EventListener);
     }
 
     private get search(): SearchBox | null {
@@ -180,7 +182,7 @@ class InfinityNewTabApp extends HTMLElement {
     };
 
     private readonly onWallpaperError = (event: CustomEvent<{ message?: string }>): void => {
-        notify(`背景加载失败：${event.detail?.message || '未知错误'}。已保留原背景。`, 'error', 8000);
+        notify(`背景加载失败：${event.detail?.message || '未知错误'}。`, 'error', 8000);
     };
 
     private readonly onKeyDown = (event: KeyboardEvent): void => {

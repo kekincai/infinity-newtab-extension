@@ -1099,6 +1099,7 @@ body.theme-dark .search-row .row-icon > img {
     position: absolute;
     z-index: -1;
     inset: -120px -56px -32px;
+    transition: opacity 600ms ease;
     background: linear-gradient(to top, var(--scrim), color-mix(in srgb, var(--scrim) 72%, transparent) 55%, transparent);
     content: "";
     pointer-events: none;
@@ -1378,6 +1379,11 @@ body.is-idle :is(.top-bar, search-box, .home-footer, backup-toast) {
     transition-duration: 600ms;
 }
 
+body.is-idle .top-bar > * {
+    pointer-events: none;
+}
+
+body.is-idle .home-footer::before,
 body.is-idle .top-bar .glass,
 body.is-idle search-box :is(.glass, .glass-panel),
 body.is-idle bookmark-index,
@@ -1974,6 +1980,9 @@ dialog::backdrop {
 /* An auto popover in the top layer, placed by script at the pointer or under its anchor. */
 .context-menu {
     inset: auto;
+    max-height: calc(100dvh - 16px);
+    overflow: auto;
+    overscroll-behavior: contain;
     min-width: 188px;
     max-width: 260px;
     margin: 0;
@@ -2024,11 +2033,6 @@ dialog::backdrop {
 .context-menu button.danger:focus-visible {
     background: var(--danger);
     color: #fff;
-}
-
-.context-menu button:disabled {
-    cursor: default;
-    opacity: 0.45;
 }
 
 .context-menu i {
@@ -2246,23 +2250,46 @@ backup-toast {
         inset: -96px -16px -16px;
     }
 
+}
+
+@media (max-width: 880px), (max-height: 620px) {
+    .home {
+        gap: 12px;
+    }
+
     backup-toast {
-        top: auto;
-        right: 16px;
-        bottom: 16px;
-        left: 16px;
-        max-width: none;
+        position: relative;
+        inset: auto;
+        align-self: center;
+        max-width: 100%;
     }
 }
 
 @media (max-height: 620px) {
     .home {
-        padding-top: 32px;
+        gap: 8px;
+        padding-block: 24px 12px;
+        overflow: hidden auto;
+    }
+
+    .home-footer::before {
+        bottom: -12px;
     }
 
     search-box {
         margin-top: 12px;
     }
+}
+
+@media (max-height: 400px) {
+    .hero-time { font-size: 40px; }
+    .hero-date { font-size: 13px; }
+    .home { padding-top: 12px; }
+    .top-bar { top: 8px; }
+}
+
+@media (max-width: 420px) {
+    .backup-toast { gap: 6px; flex-wrap: wrap; }
 }
 
 /* ---- Forced colours -----------------------------------------------------

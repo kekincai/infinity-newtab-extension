@@ -73,13 +73,7 @@ export interface AppState {
     settings: AppSettings;
     recentSearches: string[];
     lastBackupPrompt: number;
-}
-
-export interface BackupData {
-    version: string;
-    exportDate?: string;
-    data: Record<string, unknown>;
-    localMedia?: LocalMediaBackup;
+    nextBackupReminder?: number;
 }
 
 export interface RecentSite {
@@ -91,8 +85,3 @@ export interface RecentSite {
 }
 
 export type SettingsSection = keyof AppSettings;
-
-export interface LocalMediaBackup {
-    image?: string | null;
-    video?: string | null;
-}

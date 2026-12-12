@@ -1,13 +1,12 @@
-import { loadRecentSites } from '../core/history';
-import { appStore } from '../core/store';
+import { historyChanges, loadRecentSites } from '../core/history';
+import { appStore, type StoreChangeKey } from '../core/store';
 import type { Bookmark, RecentSite } from '../core/types';
-import { escapeHtml } from '../core/utils';
+import { compareBookmarks, escapeHtml } from '../core/utils';
 import { StoreElement } from './base';
 import {
     ROOT_FOLDER,
     bookmarkMenu,
     bookmarkName,
-    bookmarksIn,
     createFolder,
     deleteFolder,
     findBookmark,
@@ -63,6 +62,8 @@ export class BookmarkIndex extends StoreElement {
         this.listeners = new AbortController();
         const { signal } = this.listeners;
         window.addEventListener('resize', this.refit, { signal });
+        historyChanges.addEventListener('clear', this.clearRecent, { signal });
+        for (const element of document.querySelectorAll('.hero, backup-toast')) this.resizeObserver.observe(element);
         // Dialogs fire `close`, menus `toggle`; neither bubbles, so they are caught on the way down.
         document.addEventListener('close', this.onOverlayClosed, { capture: true, signal });
         document.addEventListener('toggle', (event) => {
@@ -79,10 +80,45 @@ export class BookmarkIndex extends StoreElement {
         this.resizeObserver.disconnect();
     }
 
+    private scan = 0;
+    private viewKey = '';
+    private readonly clearRecent = (): void => {
+        ++this.scan;
+        this.recent = { sites: [], state: 'idle', error: '' };
+        if (!this.hidden && appStore.state.settings.layout.showRecent) void this.loadRecent();
+        this.refreshRecent();
+    };
+
+    private refreshRecent(): void {
+        const group = this.querySelector<HTMLElement>('.is-recent');
+        if (!group) return;
+        group.outerHTML = this.recentTemplate();
+        bindSiteIcons(this.querySelector<HTMLElement>('.is-recent')!);
+        this.fit();
+    }
+
+    private key(): string {
+        const { showBookmarks, showRecent, openInNewTab } = appStore.state.settings.layout;
+        return JSON.stringify([showBookmarks, showRecent, openInNewTab]);
+    }
+
+    protected handleStoreChange(changes?: StoreChangeKey[]): void {
+        if (!changes || changes.includes('bookmarks') || changes.includes('folders') || this.key() !== this.viewKey) this.render();
+    }
+
     protected render(): void {
+        this.viewKey = this.key();
         const { showBookmarks, showRecent } = appStore.state.settings.layout;
         this.hidden = !showBookmarks;
+        if (!showRecent) {
+            ++this.scan;
+            this.recent = { sites: [], state: 'idle', error: '' };
+            this.querySelector('.is-recent')?.remove();
+        }
         if (this.hidden) return;
+        const scroll = this.querySelector('.index')?.scrollLeft ?? 0;
+        const groups = Map.groupBy(appStore.state.bookmarks, bookmark => bookmark.folder);
+        const renderGroup = (folder: string) => this.groupTemplate(folder, (groups.get(folder) ?? []).sort(compareBookmarks));
         if (showRecent && this.recent.state === 'idle') void this.loadRecent();
         const folders = appStore.state.folders.filter((folder) => folder !== ROOT_FOLDER);
         // A redraw replaces every link and button; whichever had focus keeps it, so moving a bookmark from the keyboard can go on step by step.
@@ -90,12 +126,13 @@ export class BookmarkIndex extends StoreElement {
         const focus = this.contains(document.activeElement) ? this.lastFocus : null;
         this.innerHTML = `
             <nav class="index" aria-label="书签">
-                ${this.groupTemplate(ROOT_FOLDER)}
-                ${folders.map((folder) => this.groupTemplate(folder)).join('')}
+                ${renderGroup(ROOT_FOLDER)}
+                ${folders.map(renderGroup).join('')}
                 ${showRecent ? this.recentTemplate() : ''}
             </nav>`;
         bindSiteIcons(this);
         this.fit();
+        this.querySelector('.index')!.scrollLeft = scroll;
         if (focus) {
             this.lastFocus = focus;
             this.restoreFocus();
@@ -133,10 +170,10 @@ export class BookmarkIndex extends StoreElement {
             ?? group?.querySelector<HTMLElement>('[data-bookmark-id], .index-more, [data-add-folder]')
             ?? this.querySelector<HTMLElement>('[data-focus-key]');
         target?.focus({ preventScroll: true });
+        target?.scrollIntoView({ block: 'nearest', inline: 'nearest' });
     }
 
-    private groupTemplate(folder: string): string {
-        const bookmarks = bookmarksIn(folder);
+    private groupTemplate(folder: string, bookmarks: Bookmark[]): string {
         const label = escapeHtml(folderLabel(folder));
         const key = escapeHtml(folder);
         const empty = bookmarks.length ? ''
@@ -176,7 +213,7 @@ export class BookmarkIndex extends StoreElement {
                 </a></li>`).join('')
             : '';
         const note = state === 'error' ? escapeHtml(this.recent.error)
-            : state === 'ready' && !items ? '最近 30 天没有记录'
+            : state === 'ready' && !items ? '没有近期记录'
                 : state === 'ready' ? '' : '正在整理…';
         return `
             <section class="index-group is-recent">
@@ -189,8 +226,17 @@ export class BookmarkIndex extends StoreElement {
         return appStore.state.settings.layout.openInNewTab ? 'target="_blank"' : '';
     }
 
+    private availableHeight(): number {
+        const home = this.closest('.home')!;
+        const style = getComputedStyle(home);
+        const hero = home.querySelector<HTMLElement>('.hero')!;
+        const toast = home.querySelector<HTMLElement>('backup-toast');
+        const reserve = toast && !toast.hidden && getComputedStyle(toast).position !== 'fixed' ? toast.offsetHeight + parseFloat(style.rowGap) : 0;
+        return innerHeight - hero.offsetTop - hero.offsetHeight - parseFloat(style.paddingBottom) - parseFloat(style.rowGap) - reserve - ROW_HEIGHT;
+    }
+
     private sizeKey(): string {
-        return `${this.getBoundingClientRect().width}x${window.innerHeight}`;
+        return `${this.getBoundingClientRect().width}x${window.innerHeight}:${this.availableHeight()}`;
     }
 
     /** A window resize and the resize observer both land here; only a real size change refits. */
@@ -208,12 +254,12 @@ export class BookmarkIndex extends StoreElement {
         if (!index) return;
         this.fittedSize = this.sizeKey();
         const longest = Math.max(MIN_ROWS, ...[...index.querySelectorAll('.index-list')].map((list) => list.childElementCount));
-        const maxRows = Math.min(longest, Math.max(MIN_ROWS, Math.floor(window.innerHeight * MAX_HEIGHT_SHARE / ROW_HEIGHT)));
+        const maxRows = Math.min(longest, Math.max(1, Math.floor(Math.min(this.availableHeight(), innerHeight * MAX_HEIGHT_SHARE) / ROW_HEIGHT)));
         const fits = (rows: number) => {
             index.style.setProperty('--rows', String(rows));
             return index.scrollWidth <= index.clientWidth + 1;
         };
-        let low = MIN_ROWS;
+        let low = Math.min(MIN_ROWS, maxRows);
         let high = maxRows;
         while (low < high) {
             const middle = Math.floor((low + high) / 2);
@@ -290,7 +336,6 @@ export class BookmarkIndex extends StoreElement {
         // Copy and link let other apps take the address; inside the index the drop is always a move.
         if (event.dataTransfer) event.dataTransfer.effectAllowed = 'copyMove';
         link.classList.add('is-dragging');
-        this.classList.add('is-dragging');
     };
 
     /**
@@ -365,7 +410,6 @@ export class BookmarkIndex extends StoreElement {
 
     private readonly onDragEnd = (): void => {
         this.draggingId = null;
-        this.classList.remove('is-dragging');
         this.querySelectorAll('.is-dragging').forEach((item) => item.classList.remove('is-dragging'));
         this.clearDropTargets();
     };
@@ -382,12 +426,16 @@ export class BookmarkIndex extends StoreElement {
     }
 
     private async loadRecent(): Promise<void> {
+        const token = ++this.scan;
         this.recent = { ...this.recent, state: 'loading', error: '' };
         try {
-            this.recent = { sites: await loadRecentSites(), state: 'ready', error: '' };
+            const sites = await loadRecentSites();
+            if (token !== this.scan) return;
+            this.recent = { sites, state: 'ready', error: '' };
         } catch (error) {
+            if (token !== this.scan) return;
             this.recent = { sites: [], state: 'error', error: error instanceof Error && error.message ? error.message : '读取浏览记录失败' };
         }
-        if (this.isConnected) this.render();
+        if (this.isConnected) this.refreshRecent();
     }
 }

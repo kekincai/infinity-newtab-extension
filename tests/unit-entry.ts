@@ -2,18 +2,37 @@ import assert from 'node:assert/strict';
 import { DEFAULT_SETTINGS, sanitizeImportedData, sanitizeSettings } from '../src/core/backup';
 import { BOOKMARK_CHUNKS_KEY, bookmarkChunkKey } from '../src/core/bookmark-storage';
 import { rankSites } from '../src/core/history';
+import { exclusive } from '../src/core/coordinator';
+import { backupService } from '../src/core/backup-service';
+import { mediaStore, type MediaSnapshot } from '../src/core/media-store';
+import { checkFolders, decodeBookmarks } from '../src/core/bookmark-storage';
+import { addressFromInput, cleanText } from '../src/core/utils';
+import { useOnlineWallpaper } from '../src/core/wallpaper-service';
 import { AppStore } from '../src/core/store';
 import { convexSquircle, precalculateDisplacements } from '../src/components/liquid-optics';
 import { bookmarkIcon, bookmarkIconCanUpgrade, bookmarkIconFallback, bookmarkIconSrcSet, faviconUrl, isAddressLike, normalizeUrl, siteLabel } from '../src/core/utils';
 
 const syncData: Record<string, unknown> = {};
 const localData: Record<string, unknown> = {};
+const sessionData: Record<string, unknown> = {};
 let failWrites = false;
+let failOnce = '';
+let syncReads = 0;
+const writes: string[][] = [];
+
+function fault(step: string): void {
+    if (failOnce === step) {
+        failOnce = '';
+        throw new Error('injected ' + step);
+    }
+}
 type ChangeListener = (changes: Record<string, unknown>, areaName: string) => void;
 const changeListeners: ChangeListener[] = [];
 /** Like Chrome, change events reach every page after the write, this one included. */
 function announceChange(keys: string[], areaName = 'sync'): void {
-    setTimeout(() => changeListeners.forEach((listener) => listener(Object.fromEntries(keys.map((key) => [key, {}])), areaName)), 0);
+    const changes = Object.fromEntries(keys.map(key => [key, {}]));
+    const listeners = [...changeListeners];
+    queueMicrotask(() => listeners.forEach(listener => listener(changes, areaName)));
 }
 
 const runtime = {
@@ -23,20 +42,25 @@ const runtime = {
 function area(data: Record<string, unknown>, areaName = 'sync') {
     return {
         async get(keys: string[] | string | null): Promise<Record<string, unknown>> {
+            if (areaName === 'sync') ++syncReads;
             if (keys === null) return { ...data };
             if (typeof keys === 'string') return { [keys]: data[keys] };
             return Object.fromEntries(keys.map((key) => [key, data[key]]));
         },
         async set(values: Record<string, unknown>): Promise<void> {
+            fault(areaName + (values.wallpaper ? '.wallpaper' : '.set'));
+            if (areaName === 'sync') writes.push(Object.keys(values));
             if (failWrites) throw new Error('quota exceeded');
             Object.assign(data, structuredClone(values));
             announceChange(Object.keys(values), areaName);
         },
         async remove(keys: string[]): Promise<void> {
+            fault(areaName + '.remove');
             keys.forEach((key) => delete data[key]);
             announceChange(keys, areaName);
         },
         async clear(): Promise<void> {
+            fault(areaName + '.clear');
             const keys = Object.keys(data);
             keys.forEach((key) => delete data[key]);
             announceChange(keys, areaName);
@@ -48,11 +72,20 @@ function area(data: Record<string, unknown>, areaName = 'sync') {
     runtime,
     storage: {
         sync: area(syncData),
+        session: {
+            async get() { return structuredClone(sessionData); },
+            async set(values: object) { Object.assign(sessionData, structuredClone(values)); },
+            async remove(key: string) { delete sessionData[key]; }
+        },
         local: area(localData, 'local'),
         onChanged: { addListener: (listener: ChangeListener) => changeListeners.push(listener) }
     }
 };
-const settle = () => new Promise((resolve) => setTimeout(resolve, 10));
+// Queue a barrier after the listeners have requested their reload locks.
+async function settle(): Promise<void> {
+    await Promise.resolve();
+    await exclusive(async () => undefined);
+}
 
 const backup = sanitizeImportedData({
     bookmarks: [
@@ -391,8 +424,203 @@ testTransactions()
     .then(testTabsDoNotOverwriteEachOther)
     .then(testImportDropsExtraChunks)
     .then(testWallpaperStaysOnDevice)
+    .then(testInputAndBackups)
+    .then(testConcurrentCommits)
+    .then(testMediaTransactions)
+    .then(testDownloadBudget)
     .then(() => console.log('TypeScript core tests passed.'))
     .catch((error) => {
         console.error(error);
         process.exitCode = 1;
     });
+
+async function freshStorage(): Promise<void> {
+    await settle();
+    changeListeners.length = 0;
+    for (const area of [localData, syncData]) for (const key of Object.keys(area)) delete area[key];
+    writes.length = 0;
+}
+
+async function testInputAndBackups(): Promise<void> {
+    assert.equal(addressFromInput('[::1]:5173'), 'http://[::1]:5173/');
+    assert.equal(addressFromInput('nas.local?key=123'), 'http://nas.local/?key=123');
+    assert.equal(addressFromInput('example.com#intro'), 'https://example.com/#intro');
+    assert.equal(addressFromInput('例子.测试'), 'https://xn--fsqu00a.xn--0zwm56d/');
+    for (const input of ['hello world', 'git', 'person@example.org', 'javascript:alert(0)']) assert.equal(addressFromInput(input), '');
+    assert.equal(cleanText('a'.repeat(199) + '😀', 200), 'a'.repeat(199));
+    assert.doesNotThrow(() => encodeURIComponent(cleanText('\uD800', 200)));
+    assert.equal(sanitizeSettings({ wallpaper: { framing: { scale: 0.03 } } }).wallpaper.framing.scale, 0.03);
+    const hosts = ['mail.google.com', 'docs.google.com', 'drive.google.com'];
+    assert.deepEqual(rankSites(hosts.map(host => ({ url: 'https://' + host }))).map(site => site.host).sort(), hosts.sort());
+    const version = '2.0';
+    for (const data of [{}, { bookmarks: {} }, { bookmarks: [null, {}] },
+        { bookmarks: [], settings: { wallpaper: { type: 'video' } } }]) {
+        await assert.rejects(backupService.prepare({ version, data }));
+    }
+    for (const localMedia of [null, { image: 'data:image/png;base64,!!!' }, { video: 'data:image/png;base64,YQ==' }]) {
+        await assert.rejects(backupService.prepare({ version, data: { bookmarks: [] }, localMedia }));
+    }
+    const folders = Array.from({ length: 35 }, (_, i) => '书'.repeat(78) + i);
+    assert.throws(() => checkFolders(folders), /8 KB/);
+    await assert.rejects(backupService.prepare({ version, data: { bookmarks: [], folders } }), /8 KB/);
+    const entries = [7, '7', ' ', 'recovered-1'].map((id, i) => ({ id, url: 'https://site.test/' + i }));
+    const { state, dropped } = await backupService.prepare({ version, data: { bookmarks: [...entries, entries[0], null] } });
+    assert.equal(dropped, 2);
+    assert.equal(new Set(state.bookmarks.map(b => String(b.id))).size, 4);
+    assert.ok(state.bookmarks.every(b => String(b.id).trim()));
+    await freshStorage();
+    const store = new AppStore();
+    await store.init();
+    await store.replaceImportedData(state);
+    await store.deleteBookmark(7);
+    assert.deepEqual(store.state.bookmarks.map(b => b.url), entries.slice(1).map(e => e.url));
+    console.log('Inputs, Unicode, history, backup preflight, folder budget and IDs passed.');
+}
+
+async function testConcurrentCommits(): Promise<void> {
+    await freshStorage();
+    const tabs = Array.from({ length: 6 }, () => new AppStore());
+    await Promise.all(tabs.map(t => t.init()));
+    const entry = (i: number) => ({ name: 'item ' + i, url: 'https://test.example/' + i, folder: '全部', icon: '' });
+    await Promise.all(Array.from({ length: 36 }, (_, i) => tabs[i % tabs.length].addBookmark(entry(i))));
+    await settle();
+    const [a,b] = tabs;
+    for (const tab of tabs) assert.equal(new Set(tab.state.bookmarks.map(item => item.url)).size, 36);
+    assert.ok(a.state.lastBackupPrompt > 0);
+    await Promise.all([a.updateSettings('layout', { saveSearches: false }), b.updateSettings('appearance', { glass: 'tinted' })]);
+    await a.saveRecentSearch('private');
+    assert.equal(a.state.settings.appearance.glass, 'tinted');
+    assert.deepEqual(a.state.recentSearches, []);
+    // Drain both sync notifications before measuring only the local write.
+    await settle();
+    syncReads = 0;
+    await a.updateSettings('wallpaper', { blur: 23 });
+    await settle();
+    assert.equal(syncReads, 0);
+    for (const tab of tabs) assert.equal(tab.state.settings.wallpaper.blur, 23);
+    await assert.rejects(a.addFolder('书签'), /保留/);
+    await a.addFolder('old');
+    await b.deleteFolder('old');
+    await assert.rejects(a.renameFolder('old', 'new'), /已被删除/);
+    await assert.rejects(a.addBookmark({ ...entry(40), folder: 'old' }), /已被删除/);
+    const many = sanitizeImportedData({ bookmarks: Array.from({ length: 180 }, (_, i) => ({ ...entry(i), id: i })) });
+    await a.replaceImportedData(many);
+    const valid = structuredClone(syncData);
+    assert.ok(Number(valid.bookmarkChunks) >= 3);
+    for (const count of [null, -1, 1.5, '3', 513]) assert.throws(() => decodeBookmarks({ bookmarkChunks: count }));
+    delete syncData['bookmarks.1'];
+    announceChange(['bookmarks.1']);
+    await settle();
+    assert.equal(a.state.bookmarks.length, 180);
+    assert.match(a.warning, /不完整/);
+    await assert.rejects(b.addBookmark(entry(500)), /不完整/);
+    const cold = new AppStore();
+    await cold.init();
+    assert.match(cold.warning, /不完整/);
+    await assert.rejects(cold.snapshot(true), /不完整/);
+    const recovery = await cold.snapshot(false);
+    assert.equal(recovery.recovered, true);
+    assert.equal(recovery.state.bookmarks.length, 180);
+    syncData['bookmarks.1'] = (valid['bookmarks.1'] as unknown[]).slice(1);
+    await assert.rejects(a.deleteBookmark(2), /不完整/);
+    syncData['bookmarks.1'] = valid['bookmarks.1'];
+    announceChange(['bookmarks.1']);
+    await settle();
+    assert.equal(cold.state.bookmarks.length, 180);
+    assert.equal(a.warning, '');
+    syncData['bookmarks.1'] = (syncData['bookmarks.1'] as object[]).map(row => Object.fromEntries(Object.entries(row).reverse()));
+    await a.updateBookmark(0, { ...entry(0), name: 'edit 0' });
+    assert.deepEqual(writes.at(-1)?.sort(), ['bookmarkDigest', 'bookmarks.0']);
+    failOnce = 'sync.remove';
+    await a.replaceImportedData(sanitizeImportedData({ bookmarks: [entry(0)] }));
+    assert.ok('bookmarks.1' in syncData);
+    await b.addBookmark(entry(1));
+    assert.equal('bookmarks.1' in syncData, false);
+    assert.equal(decodeBookmarks(syncData).length, 2);
+    console.log('Six stores, concurrent saves, stale folders, chunk detection, retries and write counts passed.');
+}
+
+async function testMediaTransactions(): Promise<void> {
+    await freshStorage();
+    syncData.settings = { wallpaper: { type: 'video', value: 'local-99' } };
+    const failed = new AppStore(async () => { throw Error('IDB'); });
+    await failed.init();
+    assert.match(failed.warning, /重试/);
+    assert.equal(localData.wallpaper, undefined);
+    const a = new AppStore(async () => true);
+    const b = new AppStore(async () => true);
+    await Promise.all([a.init(), b.init()]);
+    assert.equal(a.state.settings.wallpaper.value, 'local-99');
+    const old = { image: null, video: new Blob(['old']) };
+    const next = { image: new Blob(['next']), video: null };
+    let media: MediaSnapshot = old;
+    let undo: { id: string; media: MediaSnapshot } | null = null;
+    const { swap, finish } = mediaStore;
+    mediaStore.swap = async (id, data) => { fault('swap'); undo = { id, media }; media = data; };
+    mediaStore.finish = async (id, rollback) => {
+        fault('finish');
+        if (undo?.id === id && rollback) media = undo.media;
+        undo = null;
+    };
+    try {
+        const state = sanitizeImportedData({ bookmarks: [{ url: 'https://test.example' }], settings: { wallpaper: { type: 'local', value: 'local-101' } } });
+        const previous = structuredClone(syncData);
+        for (const step of ['local.set', 'swap', 'local.wallpaper', 'sync.set', 'sync.clear']) {
+            failOnce = step;
+            await assert.rejects(step === 'sync.clear' ? a.reset() : a.replaceImportedData(state, next), /injected/);
+            const reopened = new AppStore();
+            await reopened.init();
+            assert.deepEqual(syncData, previous);
+            assert.equal(reopened.state.settings.wallpaper.value, 'local-99');
+            assert.equal(media, old);
+            assert.equal(undo, null);
+        }
+        failOnce = 'finish';
+        await a.replaceImportedData(state, next);
+        const reopened = new AppStore();
+        await reopened.init();
+        assert.equal(reopened.state.settings.wallpaper.value, 'local-101');
+        assert.equal(media, next);
+        assert.equal(undo, null);
+        assert.equal(localData.pendingMedia, null);
+        await Promise.all([
+            a.replaceWallpaper({ type: 'local', value: 'local-102' }, next),
+            b.replaceWallpaper({ type: 'video', value: 'local-103' }, old)
+        ]);
+        assert.equal((localData.wallpaper as any).type, media.video ? 'video' : 'local');
+        const before = localData.wallpaper;
+        await a.replaceImportedData(state);
+        assert.deepEqual(localData.wallpaper, before);
+        await mediaStore.swap('aborted', next);
+        localData.pendingMedia = { operation: 'import', id: 'aborted', previous: before, prepared: true };
+        localData.wallpaper = state.settings.wallpaper;
+        await new AppStore().init();
+        assert.deepEqual(localData.wallpaper, before);
+        assert.equal(media, old);
+        await a.reset();
+        assert.deepEqual(syncData, {});
+        assert.deepEqual(sessionData, {});
+        assert.deepEqual(media, { image: null, video: null });
+        assert.equal(localData.pendingMedia, null);
+    } finally {
+        Object.assign(mediaStore, { swap, finish });
+    }
+    console.log('Migration retry, injected media failures, restart, concurrent replacements and reset passed.');
+}
+
+async function testDownloadBudget(): Promise<void> {
+    const original = globalThis.fetch;
+    let cancelled = false;
+    const chunk = new Uint8Array(1024 * 1024);
+    globalThis.fetch = async () => new Response(new ReadableStream({
+        pull(controller) { controller.enqueue(chunk); },
+        cancel() { cancelled = true; }
+    }), { headers: { 'Content-Type': 'image/png' } });
+    try {
+        await assert.rejects(useOnlineWallpaper(), /过大/);
+        assert.ok(cancelled);
+    } finally {
+        globalThis.fetch = original;
+    }
+    console.log('Oversized stream cancelled without Content-Length.');
+}

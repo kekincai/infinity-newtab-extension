@@ -44,10 +44,6 @@ export async function localSet(values: Record<string, unknown>): Promise<void> {
     }
 }
 
-export async function localClear(): Promise<void> {
-    await local().clear();
-}
-
 /** Bytes the synced data takes, or null where Chrome cannot tell. */
 export async function storageBytesInUse(): Promise<number | null> {
     try {
@@ -58,9 +54,9 @@ export async function storageBytesInUse(): Promise<number | null> {
 }
 
 /** Calls back whenever another tab, another device or this page changes stored data. */
-export function onStorageChanged(callback: () => void): void {
-    chrome.storage.onChanged?.addListener?.((_changes: unknown, areaName: string) => {
-        if (areaName === 'sync' || areaName === 'local') callback();
+export function onStorageChanged(callback: (area: 'sync' | 'local', keys: string[]) => void): void {
+    chrome.storage.onChanged?.addListener?.((changes: Record<string, unknown>, areaName: string) => {
+        if (areaName === 'sync' || areaName === 'local') callback(areaName, Object.keys(changes));
     });
 }
 

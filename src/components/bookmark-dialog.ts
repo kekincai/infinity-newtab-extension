@@ -1,6 +1,6 @@
 import { appStore } from '../core/store';
 import type { Bookmark } from '../core/types';
-import { DEFAULT_ICON, escapeHtml, faviconUrl, normalizeUrl, sanitizeRemoteUrl } from '../core/utils';
+import { DEFAULT_ICON, escapeHtml, isManagedFavicon, faviconUrl, normalizeUrl, sanitizeRemoteUrl } from '../core/utils';
 import { type BookmarkDialogDetail as DialogDetail, ROOT_FOLDER, folderLabel } from './bookmark-actions';
 import { removeAfterExit } from './ui-layer';
 
@@ -34,7 +34,7 @@ export class BookmarkDialog extends HTMLElement {
                     <label class="field">
                         <span>网址</span>
                         <span class="field-with-icon">
-                            <img class="url-preview" src="${DEFAULT_ICON}" alt="">
+                            <img referrerpolicy="no-referrer" class="url-preview" src="${DEFAULT_ICON}" alt="">
                             <input name="url" type="text" inputmode="url" required autocomplete="off" spellcheck="false" placeholder="example.com" ${bookmark ? '' : 'autofocus'} value="${escapeHtml(bookmark?.url ?? draft?.url ?? '')}">
                         </span>
                     </label>
@@ -71,7 +71,7 @@ export class BookmarkDialog extends HTMLElement {
             // Only parsed https: or data:image URLs reach the preview, same rule as saving.
             const custom = sanitizeRemoteUrl(iconInput.value.trim(), true);
             const url = normalizeUrl(urlInput.value);
-            preview.src = custom ? previewSource(custom) : url ? faviconUrl(url, 64) : DEFAULT_ICON;
+            preview.src = custom && !isManagedFavicon(custom) ? custom : url ? faviconUrl(url, 64) : DEFAULT_ICON;
         };
         preview.addEventListener('error', () => { preview.src = DEFAULT_ICON; });
         updatePreview();
@@ -135,13 +135,4 @@ export class BookmarkDialog extends HTMLElement {
         else dialog?.remove();
         this.editing = undefined;
     }
-}
-
-/**
- * URI-encodes the already sanitized address (so static analysis sees typed text
- * cleaned before it reaches `src`), then restores the escapes `href` already had,
- * leaving the address itself unchanged.
- */
-function previewSource(href: string): string {
-    return encodeURI(href).replace(/%25([0-9a-f]{2})/gi, '%$1');
 }

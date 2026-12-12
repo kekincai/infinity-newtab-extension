@@ -34,7 +34,7 @@ export function rankSites(items: Array<Record<string, unknown>>): RecentSite[] {
             const url = new URL(String(item.url ?? ''));
             if (!['http:', 'https:'].includes(url.protocol)) return;
             const hostname = url.hostname.toLowerCase().replace(/^www\./, '');
-            if (!hostname || hostname === 'newtab' || /(^|\.)google\.[a-z.]+$/.test(hostname)) return;
+            if (!hostname || hostname === 'newtab' || (/^google\.[a-z.]+$/.test(hostname) && url.pathname === '/search')) return;
             const host = siteKey(url.href);
             const visits = Math.max(1, Number(item.visitCount) || 1);
             const stats = sites.get(host) ?? {
@@ -152,11 +152,25 @@ function readable(name: string): boolean {
 
 let recentSites: Promise<RecentSite[]> | null = null;
 
-/** One history scan per page load, shared by the bookmark index and the search field. */
+export const historyChanges = new EventTarget();
+let watching = false;
+
+export function invalidateHistory(): void {
+    recentSites = null;
+    historyChanges.dispatchEvent(new Event('clear'));
+}
+
+/** Cache only until Chrome reports a deletion or the feature is switched off. */
 export function loadRecentSites(): Promise<RecentSite[]> {
-    recentSites ??= searchHistory();
-    recentSites.catch(() => { recentSites = null; });
-    return recentSites;
+    if (!watching && chrome.history?.onVisitRemoved) {
+        chrome.history.onVisitRemoved.addListener(invalidateHistory);
+        watching = true;
+    }
+    if (recentSites) return recentSites;
+    const scan = searchHistory();
+    recentSites = scan;
+    scan.catch(() => { if (recentSites === scan) recentSites = null; });
+    return scan;
 }
 
 async function searchHistory(): Promise<RecentSite[]> {

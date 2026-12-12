@@ -1,5 +1,17 @@
 const { test, expect } = require('@playwright/test');
 const fs = require('node:fs');
+const path = require('node:path');
+
+// Serve only the extension assets to all tabs in this test. No port, external
+// requests, or shared test profile is required.
+test.beforeEach(async ({ context }) => {
+    const assets = new Set(['/newtab.html', '/styles.css', '/modules/app.js', '/icons/icon-16.png', '/icons/icon-48.png', '/icons/icon-128.png']);
+    await context.route('**/*', route => {
+        const url = new URL(route.request().url());
+        if (url.origin !== 'http://127.0.0.1:4173' || !assets.has(url.pathname)) return route.abort();
+        return route.fulfill({ path: path.join(__dirname, '../..', url.pathname) });
+    });
+});
 
 const initialData = {
     bookmarks: [
@@ -28,15 +40,29 @@ async function installChromeMock(page, seed = initialData, options = {}) {
     await page.addInitScript(({ seed, history, options }) => {
         const syncKey = 'infinity-e2e-sync';
         const localKey = 'infinity-e2e-local';
-        if (!sessionStorage.getItem('infinity-e2e-ready')) {
+        if (localStorage.getItem(syncKey) === null) {
             // Stored the way the extension stores bookmarks: in numbered chunks.
             const { bookmarks, ...rest } = seed;
             localStorage.setItem(syncKey, JSON.stringify({ ...rest, bookmarkChunks: 1, 'bookmarks.0': bookmarks }));
             localStorage.setItem(localKey, '{}');
-            sessionStorage.setItem('infinity-e2e-ready', '1');
         }
         const readArea = (key) => JSON.parse(localStorage.getItem(key) || '{}');
-        const writeArea = (key, value) => localStorage.setItem(key, JSON.stringify(value));
+        const listeners = [];
+        const announce = (key, before, after) => {
+            const changes = {};
+            for (const name of new Set([...Object.keys(before), ...Object.keys(after)])) {
+                if (JSON.stringify(before[name]) !== JSON.stringify(after[name])) changes[name] = { oldValue: before[name], newValue: after[name] };
+            }
+            if (Object.keys(changes).length) listeners.forEach(listener => listener(changes, key === syncKey ? 'sync' : 'local'));
+        };
+        window.addEventListener('storage', event => {
+            if ([syncKey, localKey].includes(event.key)) announce(event.key, JSON.parse(event.oldValue || '{}'), JSON.parse(event.newValue || '{}'));
+        });
+        const writeArea = (key, value) => {
+            const before = readArea(key);
+            localStorage.setItem(key, JSON.stringify(value));
+            setTimeout(() => announce(key, before, value), 0);
+        };
         const selectKeys = (data, keys) => {
             if (keys === null || keys === undefined) return { ...data };
             if (typeof keys === 'string') return { [keys]: data[keys] };
@@ -60,7 +86,13 @@ async function installChromeMock(page, seed = initialData, options = {}) {
             clear(callback) { writeArea(key, {}); return reply(undefined, callback); },
             getBytesInUse(_keys, callback) { return reply(new TextEncoder().encode(localStorage.getItem(key) || '').length, callback); }
         });
-        navigator.getBattery = async () => ({ level: 0.82, charging: false });
+        const battery = Object.assign(new EventTarget(), { level: 0.82, charging: false });
+        navigator.getBattery = async () => battery;
+        const removals = [];
+        window.__clearHistory = () => {
+            history.length = 0;
+            removals.forEach(listener => listener({ allHistory: true }));
+        };
         if (options.failIndexedDB) {
             Object.defineProperty(indexedDB, 'open', {
                 configurable: true,
@@ -73,14 +105,7 @@ async function installChromeMock(page, seed = initialData, options = {}) {
             storage: {
                 sync: storageArea(syncKey),
                 local: storageArea(localKey),
-                onChanged: {
-                    addListener(listener) {
-                        window.addEventListener('storage', (event) => {
-                            if (event.key === syncKey) listener({}, 'sync');
-                            else if (event.key === localKey) listener({}, 'local');
-                        });
-                    }
-                }
+                onChanged: { addListener(listener) { listeners.push(listener); } }
             },
             tabs: {
                 query(_query, callback) { return reply([], callback); },
@@ -89,7 +114,7 @@ async function installChromeMock(page, seed = initialData, options = {}) {
             },
             windows: { update(_id, _properties, callback) { return reply(undefined, callback); } },
             downloads: { search(_query, callback) { return reply([], callback); }, show() {} },
-            history: { search(_query, callback) { return reply(history, callback); } }
+            history: { onVisitRemoved: { addListener(listener) { removals.push(listener); } }, search(_query, callback) { return reply(history, callback); } }
         };
         window.__readMockSync = () => {
             const data = readArea(syncKey);
@@ -266,7 +291,30 @@ test('bends the backdrop at the rim of the glass', async ({ page }) => {
     await page.waitForTimeout(200);
     const flat = await page.screenshot({ clip });
     await button.evaluate((element, value) => element.style.setProperty('--glass-backdrop', value), backdrop);
-    expect(refracted.equals(flat), 'the SVG displacement must change rendered pixels').toBe(false);
+    const changedRimPixels = await page.evaluate(async ([a, b]) => {
+        const read = async src => {
+            const img = new Image();
+            img.src = 'data:image/png;base64,' + src;
+            await img.decode();
+            const canvas = document.createElement('canvas');
+            canvas.width = img.width;
+            canvas.height = img.height;
+            const ctx = canvas.getContext('2d');
+            ctx.drawImage(img, 0, 0);
+            return ctx.getImageData(0, 0, img.width, img.height);
+        };
+        const [first, second] = await Promise.all([read(a), read(b)]);
+        const { width, height } = first;
+        let changes = 0;
+        for (let y = 0; y < height; ++y) for (let x = 0; x < width; ++x) {
+            const radius = Math.hypot(x + 0.5 - width / 2, y + 0.5 - height / 2) / (width / 2);
+            if (radius < 0.55 || radius > 0.9) continue;
+            const offset = (y * width + x) * 4;
+            if ([0, 1, 2].some(c => Math.abs(first.data[offset+c] - second.data[offset+c]) >= 8)) changes++;
+        }
+        return changes;
+    }, [refracted.toString('base64'), flat.toString('base64')]);
+    expect(changedRimPixels).toBeGreaterThan(10);
     expect(errors).toEqual([]);
 });
 
@@ -584,17 +632,24 @@ test('reports native video playback failures instead of swallowing them', async 
     await page.reload();
     await expect(page.locator('.app-notice')).toBeVisible();
     await expect(page.locator('.app-notice')).toContainText('背景加载失败');
-    await expect(page.locator('.app-notice')).toContainText('已保留原背景');
+    await expect(page.locator('.wallpaper-media .scene')).toBeVisible();
     await expect(page.locator('.wallpaper-media video')).toHaveCount(0);
     expect(errors).toEqual([]);
 });
 
-test('imports and exports 2.0 backups and refuses older ones', async ({ page }, testInfo) => {
+async function readDownload(download) {
+    const parts = [];
+    for await (const chunk of await download.createReadStream()) parts.push(chunk);
+    return JSON.parse(Buffer.concat(parts).toString('utf8'));
+}
+
+test('imports and exports 2.0 backups and refuses older ones', async ({ page }) => {
     const errors = await openExtension(page);
     const importFile = async (name, backup) => {
         await page.locator('.import-data input').setInputFiles({
             name, mimeType: 'application/json', buffer: Buffer.from(JSON.stringify(backup))
         });
+        if (backup.version !== '2.0') return;
         await expect(page.getByRole('alertdialog')).toContainText('从备份恢复');
         await page.getByRole('alertdialog').getByRole('button', { name: '恢复' }).click();
     };
@@ -633,9 +688,7 @@ test('imports and exports 2.0 backups and refuses older ones', async ({ page }, 
     const downloadPromise = page.waitForEvent('download');
     await page.locator('.export-data').click();
     const download = await downloadPromise;
-    const path = testInfo.outputPath('backup.json');
-    await download.saveAs(path);
-    const exported = JSON.parse(fs.readFileSync(path, 'utf8'));
+    const exported = await readDownload(download);
     expect(exported.version).toBe('2.0');
     expect(exported.data.bookmarks).toHaveLength(1);
     expect(exported.localMedia).toEqual({ image: null, video: null });
@@ -649,7 +702,7 @@ test('imports and exports 2.0 backups and refuses older ones', async ({ page }, 
 
 test('keeps the backup reminder clear of the bookmarks and lets it be dismissed', async ({ page }) => {
     const errors = await openExtension(page, { ...initialData, lastBackupPrompt: 0 });
-    for (const [width, height] of [[1440, 1000], [900, 1000]]) {
+    for (const [width, height] of [[1440, 1000], [900, 1000], [480, 720], [800, 330]]) {
         await page.setViewportSize({ width, height });
         const toast = await page.locator('.backup-toast').boundingBox();
         const index = await page.locator('.index').boundingBox();
@@ -660,10 +713,12 @@ test('keeps the backup reminder clear of the bookmarks and lets it be dismissed'
         expect(overlaps(toast, index)).toBe(false);
         expect(overlaps(toast, hero)).toBe(false);
         expect(overlaps(toast, pause)).toBe(false);
+        expect(index.y + index.height).toBeLessThanOrEqual(height);
+        expect(pause.y + pause.height).toBeLessThanOrEqual(height);
     }
     await page.locator('.backup-later').click();
     await expect(page.locator('backup-toast')).toBeHidden();
-    expect(Date.now() - (await page.evaluate(() => window.__readMockSync().lastBackupPrompt))).toBeLessThan(60000);
+    expect(await page.evaluate(() => window.__readMockSync().nextBackupReminder) - Date.now()).toBeGreaterThan(86340000);
     expect(errors).toEqual([]);
 });
 
@@ -705,14 +760,14 @@ test('manages bookmarks and folders through the context menu and in-page dialogs
     const prompt = page.getByRole('dialog', { name: '新建文件夹' });
     await expect(prompt.locator('input')).toBeFocused();
     await prompt.locator('input').fill('阅读');
-    await prompt.getByRole('button', { name: '创建' }).click();
+    await prompt.locator('input').press('Enter');
     await expect(page.locator('.index-group[data-folder="阅读"] .index-note')).toHaveText('拖书签到这里');
 
     await page.locator('.index-group[data-folder="POM"] .index-heading').click({ button: 'right' });
     await page.getByRole('menuitem', { name: '重命名…' }).click();
     const rename = page.getByRole('dialog', { name: '重命名文件夹' });
     await rename.locator('input').fill('收藏');
-    await rename.getByRole('button', { name: '保存' }).click();
+    await rename.locator('input').press('Enter');
     const renamed = page.locator('.index-group[data-folder="收藏"]');
     await expect(renamed.locator('.index-title')).toHaveText('收藏');
     await expect(renamed.locator('[data-bookmark-id]')).toHaveCount(2);
@@ -749,7 +804,7 @@ test('edits a bookmark in place and gives focus back to it', async ({ page }) =>
     // Tab leaves a menu instead of cycling inside it.
     await page.locator('[data-bookmark-id="2"]').dispatchEvent('contextmenu', { bubbles: true, cancelable: true, clientX: 0, clientY: 0 });
     await expect(page.getByRole('menu')).toBeVisible();
-    for (let step = 0; step < 8; step += 1) await page.keyboard.press('Tab');
+    await page.keyboard.press('Tab');
     await expect(page.locator('.context-menu:popover-open')).toHaveCount(0);
     expect(errors).toEqual([]);
 });
@@ -794,7 +849,7 @@ test('searches straight from the home field', async ({ page }) => {
     // ⌘/Ctrl+Enter on a web search opens it in a new tab and keeps this page.
     await input.fill('liquid glass');
     await page.locator('.search-row', { hasText: '在 Bing 中搜索' }).click({ modifiers: [process.platform === 'darwin' ? 'Meta' : 'Control'] });
-    await expect.poll(() => page.evaluate(() => window.__readOpenedTabs())).toEqual([{ url: 'https://www.bing.com/search?q=liquid%20glass' }]);
+    await expect.poll(() => page.evaluate(() => window.__readOpenedTabs())).toEqual([{ url: 'https://www.bing.com/search?q=liquid%20glass', active: false }]);
     await expect(page).toHaveURL(/\/newtab\.html$/);
     await page.keyboard.press('/');
 
@@ -884,6 +939,7 @@ test('reframes the wallpaper in place and keeps the framing', async ({ page }) =
     await page.mouse.wheel(-6000, 0);
     await page.mouse.wheel(-6000, 0);
     await expect.poll(async () => Math.round((await mediaRect(page)).left)).toBe(-10);
+    await expect(page.locator('wallpaper-surface')).not.toHaveClass(/is-framing/);
     // Over the bookmarks it scrolls them as before and leaves the wallpaper alone.
     const before = await mediaRect(page);
     await page.locator('.index').hover();
@@ -942,7 +998,13 @@ test('resets the framing from settings, and a mouse drag leaves the wallpaper al
 
     // A two-finger scroll that drifts a little downwards still moves the picture sideways every step,
     // and the axis with no slack does not stretch.
-    for (let step = 0; step < 12; step += 1) await page.mouse.wheel(6, 2);
+    // Native wheel units vary with the display scale. Dispatch 72 CSS pixels exactly.
+    await page.evaluate(() => {
+        const target = document.elementFromPoint(820, 380);
+        for (let step = 0; step < 12; step += 1) {
+            target.dispatchEvent(new WheelEvent('wheel', { deltaX: 6, deltaY: 2, bubbles: true, cancelable: true }));
+        }
+    });
     await expect.poll(async () => Math.round(resting.left - (await mediaRect(page)).left)).toBe(72);
     expect((await mediaRect(page)).top).toBeCloseTo(resting.top, 0);
 
@@ -975,6 +1037,11 @@ test('fades to the clock alone when idle', async ({ page }) => {
     await expect(page.locator('.search-field')).toHaveCSS('opacity', '0');
     await expect(page.locator('.home-footer')).toHaveCSS('opacity', '1');
     await expect(page.locator('dashboard-header')).toHaveCSS('opacity', '0.85');
+    expect(await page.locator('.settings-trigger').evaluate(button => {
+        const { x, y, width, height } = button.getBoundingClientRect();
+        return button.contains(document.elementFromPoint(x + width / 2, y + height / 2));
+    })).toBe(false);
+    await expect.poll(() => page.locator('.home-footer').evaluate(el => getComputedStyle(el, '::before').opacity)).toBe('0');
     await page.mouse.move(200, 200);
     await expect(page.locator('body')).not.toHaveClass(/is-idle/);
     await expect(page.locator('.search-field')).toHaveCSS('opacity', '1');
@@ -996,5 +1063,289 @@ test('keeps history out of every view when frequent sites are turned off', async
     await page.locator('input[data-toggle="showRecent"]').check();
     await expect(page.locator('.index-group.is-recent .index-link')).toHaveCount(2);
     expect((await page.evaluate(() => window.__readMockSync())).settings.layout.showRecent).toBe(true);
+    expect(errors).toEqual([]);
+});
+
+test('keeps simultaneous edits across two pages and refreshes focused suggestions', async ({ page }) => {
+    const errors = await openExtension(page);
+    const second = await page.context().newPage();
+    await openExtension(second);
+    const add = async (tab, host) => {
+        await tab.locator('[data-folder="全部"] [data-add-folder]').click();
+        await tab.locator('.bookmark-dialog input[name="url"]').fill(host);
+    };
+    await Promise.all([add(page, 'first.test'), add(second, 'second.test')]);
+    await Promise.all([page, second].map(tab => tab.locator('.bookmark-dialog button[type=submit]').click()));
+    for (const tab of [page, second]) await expect(tab.locator('[data-bookmark-id]')).toHaveCount(5);
+    const persisted = await page.evaluate(() => window.__readMockSync().bookmarks.map(item => item.url));
+    expect(persisted).toContain('https://first.test/');
+    expect(persisted).toContain('https://second.test/');
+    const field = page.locator('.search-field input');
+    await field.fill('git');
+    const github = page.locator('.search-row', { hasText: 'GitHub' });
+    await expect(github).toBeVisible();
+    await second.locator('[data-bookmark-id="2"]').click({ button: 'right' });
+    await second.getByRole('menuitem', { name: '删除书签' }).click();
+    await second.getByRole('alertdialog').getByRole('button', { name: '删除' }).click();
+    await expect(github).toHaveCount(0);
+    await expect(field).toBeFocused();
+    await second.close();
+    const third = await page.context().newPage();
+    await installChromeMock(third);
+    await third.goto('/newtab.html');
+    await expect(third.locator('[data-bookmark-id]')).toHaveCount(4);
+    await third.close();
+    expect(errors).toEqual([]);
+});
+
+test('rolls back refused privacy, radio and wallpaper changes', async ({ page }) => {
+    const errors = await openExtension(page);
+    await openSettings(page, 'widgets');
+    await page.evaluate(() => {
+        chrome.storage.sync.set = chrome.storage.local.set = async () => { throw Error('写入被拒绝'); };
+    });
+    const privacy = page.locator('input[data-toggle="saveSearches"]');
+    await privacy.click();
+    await expect(page.locator('.toast.is-error').last()).toContainText('写入被拒绝');
+    await expect(privacy).toBeChecked();
+    await page.locator('#settings-tab-appearance').click();
+    await page.locator('[data-segment="theme"] [data-value="dark"]').click();
+    await expect(page.locator('[data-segment="theme"] input[value="auto"]')).toBeChecked();
+    await page.locator('#settings-tab-wallpaper').click();
+    const slider = page.locator('input[name="overlay"]');
+    await slider.press('ArrowRight');
+    await expect(slider).toHaveValue('12');
+    await expect(page.locator('wallpaper-surface')).toHaveCSS('--wallpaper-overlay', '0.12');
+    expect(await page.evaluate(() => window.__readMockLocal().wallpaper.overlay)).toBe(12);
+    expect(errors).toEqual([]);
+});
+
+test('uses local favicon in edit, removes cleared sites and keeps failed tab input', async ({ page }) => {
+    const seed = structuredClone(initialData);
+    seed.bookmarks[0].icon = 'https://www.google.com/s2/favicons?domain=private.test';
+    const leaked = [];
+    page.on('request', req => { if (req.url().includes('/s2/favicons')) leaked.push(req.url()); });
+    const errors = await openExtension(page, seed);
+    await page.locator('[data-bookmark-id="1"]').click({ button: 'right' });
+    await page.getByRole('menuitem', { name: '编辑…' }).click();
+    await expect(page.locator('.url-preview')).toHaveAttribute('src', /icon-48.png/);
+    await page.keyboard.press('Escape');
+    expect(leaked).toEqual([]);
+    const field = page.locator('.search-field input');
+    await field.fill('youtube');
+    await expect(page.locator('#search-group-site')).toBeVisible();
+    await page.evaluate(() => window.__clearHistory());
+    await expect(page.locator('#search-group-site')).toHaveCount(0);
+    await expect(page.locator('[data-recent-index]')).toHaveCount(0);
+    await field.fill('[::1]:5173');
+    await field.press('Control+Enter');
+    await expect.poll(() => page.evaluate(() => window.__readOpenedTabs())).toEqual([{ url: 'http://[::1]:5173/', active: false }]);
+    expect(await page.evaluate(() => window.__readMockSync().recentSearches)).toEqual(seed.recentSearches);
+    await page.evaluate(() => { chrome.tabs.create = async () => { throw Error('新标签创建失败'); }; });
+    await field.fill('nas.local?key=123');
+    await field.press('Control+Enter');
+    await expect(page.locator('.toast.is-error')).toContainText('新标签创建失败');
+    await expect(field).toHaveValue('nas.local?key=123');
+    await expect(field).toBeFocused();
+    expect(errors).toEqual([]);
+});
+
+test('keeps long menus reachable, scroll stable, and clears filtered settings on Escape', async ({ page }) => {
+    const seed = structuredClone(initialData);
+    seed.folders.push(...Array.from({ length: 45 }, (_, i) => '分类' + i));
+    await page.setViewportSize({ width: 740, height: 600 });
+    const errors = await openExtension(page, seed);
+    await page.locator('[data-bookmark-id="2"]').click({ button: 'right' });
+    const menu = page.getByRole('menu');
+    await expect(menu).toBeVisible();
+    await page.keyboard.press('End');
+    const last = menu.getByRole('menuitem').last();
+    await expect(last).toBeFocused();
+    const rect = await last.boundingBox();
+    expect(rect.y + rect.height).toBeLessThanOrEqual(600);
+    await page.keyboard.press('Tab');
+    await expect(page.locator('.context-menu:popover-open')).toHaveCount(0);
+    const index = page.locator('.index');
+    await index.evaluate(el => { el.scrollLeft = 1540; });
+    await openSettings(page);
+    await expect(page.locator('.settings-nav')).toHaveAttribute('aria-orientation', 'horizontal');
+    await page.locator('#settings-tab-appearance').press('ArrowRight');
+    await expect(page.locator('#settings-tab-widgets')).toBeFocused();
+    await page.locator('input[data-toggle="saveSearches"]').click();
+    const filter = page.locator('.settings-search input');
+    await filter.fill('壁纸');
+    await filter.press('Tab');
+    await page.keyboard.press('Escape');
+    await expect(filter).toHaveValue('');
+    await expect(filter).toBeFocused();
+    await page.keyboard.press('Escape');
+    await expect(page.locator('.settings-window')).toBeHidden();
+    expect(await index.evaluate(el => el.scrollLeft)).toBe(1540);
+    expect(errors).toEqual([]);
+});
+
+test('renders the initial tone, respects battery pause and fits the full scene', async ({ page }) => {
+    const seed = structuredClone(initialData);
+    seed.settings.wallpaper.framing = { scale: 0.5, x: 0.5, y: 0.5 };
+    await page.setViewportSize({ width: 800, height: 1000 });
+    const errors = await openExtension(page, seed);
+    await expect(page.locator('body')).toHaveClass(/theme-light/);
+    const pause = page.locator('.wallpaper-pause');
+    await expect(pause).toHaveAttribute('aria-pressed', 'true');
+    await expect(pause).toHaveAttribute('disabled');
+    await page.evaluate(async () => {
+        const battery = await navigator.getBattery();
+        battery.charging = true;
+        battery.dispatchEvent(new Event('chargingchange'));
+    });
+    await expect(pause).toHaveAttribute('aria-pressed', 'false');
+    await pause.click();
+    await expect(pause).toHaveAttribute('aria-pressed', 'true');
+    await page.setViewportSize({ width: 1440, height: 900 });
+    await page.mouse.move(820, 440);
+    await pinch(page, 15, 12);
+    await expect(page.locator('wallpaper-surface')).not.toHaveClass(/is-framing/);
+    await expect.poll(async () => (await mediaRect(page)).width).toBeCloseTo(1440, 0);
+    expect((await mediaRect(page)).height).toBeCloseTo(900, 0);
+    expect(errors).toEqual([]);
+});
+
+test('defers GPU and filter creation while disabled, then enables both', async ({ page }) => {
+    const seed = structuredClone(initialData);
+    seed.settings.appearance.hdrHighlights = false;
+    seed.settings.appearance.reduceTransparency = true;
+    await emulateHdrScreen(page);
+    await page.addInitScript(() => {
+        window.__gpuRequests = 0;
+        Object.defineProperty(navigator, 'gpu', { value: { requestAdapter: async () => {
+            window.__gpuRequests++;
+            return null;
+        } } });
+    });
+    const errors = await openExtension(page, seed);
+    await openSettings(page);
+    expect(await page.evaluate(() => window.__gpuRequests)).toBe(0);
+    await expect(page.locator('.glass-filters filter')).toHaveCount(0);
+    await page.locator('input[data-toggle="hdrHighlights"]').check();
+    await expect.poll(() => page.evaluate(() => window.__gpuRequests)).toBe(1);
+    await page.locator('input[data-toggle="reduceTransparency"]').uncheck();
+    await expect.poll(() => page.locator('.glass-filters filter').count()).toBeGreaterThan(0);
+    expect(errors).toEqual([]);
+});
+
+async function exportJson(page, selector) {
+    const download = page.waitForEvent('download');
+    await page.locator(selector).click();
+    return readDownload(await download);
+}
+
+async function chooseBackup(page, backup) {
+    await page.locator('.import-data input').setInputFiles({
+        name: 'test.json', mimeType: 'application/json', buffer: Buffer.from(JSON.stringify(backup))
+    });
+}
+
+test('round trips video bytes and framing, releases preview and preserves media on data-only restore', async ({ page }) => {
+    const video = fs.readFileSync(require.resolve('../fixtures/wallpaper.webm')).toString('base64');
+    const errors = await openExtension(page);
+    await openSettings(page, 'wallpaper');
+    await page.locator('.upload-wallpaper input').setInputFiles({
+        name: 'test.webm', mimeType: 'video/webm', buffer: Buffer.from(video, 'base64')
+    });
+    await expect(page.locator('.wallpaper-media video')).toBeVisible();
+    await expect(page.locator('.wallpaper-preview-media video')).toHaveCount(1);
+    expect(await page.locator('.wallpaper-preview-media video').evaluate(el => el.paused)).toBe(true);
+    await page.evaluate(() => chrome.storage.local.set({ wallpaper: {
+        ...window.__readMockLocal().wallpaper, blur: 8, framing: { scale: 2, x: 0.4, y: 0.5 }
+    } }));
+    await page.locator('#settings-tab-data').click();
+    await expect(page.locator('.wallpaper-preview-media video')).toHaveCount(0);
+    const full = await exportJson(page, '.export-data');
+    expect(full.localMedia.video).toBe('data:video/webm;base64,' + video);
+    expect(full.data.settings.wallpaper.framing).toEqual({ scale: 2, x: 0.4, y: 0.5 });
+    const small = await exportJson(page, '.export-small');
+    expect(small).not.toHaveProperty('localMedia');
+    expect(small.data.lastBackupPrompt).toBe(0);
+    await page.locator('#settings-tab-wallpaper').click();
+    await page.locator('.reset-wallpaper').click();
+    await expect(page.locator('.wallpaper-media .scene')).toBeVisible();
+    await page.locator('#settings-tab-data').click();
+    for (const backup of [full, small]) {
+        await chooseBackup(page, backup);
+        await page.getByRole('alertdialog').getByRole('button', { name: '恢复' }).click();
+        await expect.poll(() => page.locator('.toast.is-success').count()).toBeGreaterThan(0);
+        await expect(page.locator('.wallpaper-media video')).toBeVisible();
+        const actual = await exportJson(page, '.export-data');
+        expect(actual.localMedia).toEqual(full.localMedia);
+        expect(actual.data.settings.wallpaper.framing).toEqual(full.data.settings.wallpaper.framing);
+        expect(actual.data.settings.wallpaper.blur).toBe(8);
+    }
+    await page.reload();
+    await expect(page.locator('.wallpaper-media video')).toBeVisible();
+    expect(errors).toEqual([]);
+});
+
+test('rejects damaged backups and restores previous pixels, bytes and bookmarks after a late sync failure', async ({ page }) => {
+    const errors = await openExtension(page);
+    await openSettings(page, 'wallpaper');
+    await page.locator('.upload-wallpaper input').setInputFiles({
+        name: 'original.png', mimeType: 'image/png', buffer: Buffer.from(PIXEL_PNG, 'base64')
+    });
+    const media = page.locator('.wallpaper-media');
+    await expect(media).toHaveCSS('background-image', /blob:/);
+    await page.locator('#settings-tab-data').click();
+    const original = await exportJson(page, '.export-data');
+    const bad = structuredClone(original);
+    bad.localMedia.image = 'data:image/png;base64,YQ==';
+    await chooseBackup(page, bad);
+    await expect(page.locator('.toast.is-error').last()).toContainText('无法解码');
+    await expect(page.getByRole('alertdialog')).toHaveCount(0);
+    await chooseBackup(page, { version: '2.0', data: {} });
+    await expect(page.locator('.toast.is-error').last()).toContainText('书签列表');
+    await page.evaluate(() => { chrome.storage.sync.set = async () => { throw Error('模拟同步失败'); }; });
+    await chooseBackup(page, {
+        version: '2.0', data: { bookmarks: [] }, localMedia: { image: null, video: null }
+    });
+    const dialog = page.getByRole('alertdialog');
+    await expect(dialog).toContainText('3 个书签将替换为 0 个');
+    await expect(dialog.getByRole('button', { name: '取消' })).toBeFocused();
+    await dialog.getByRole('button', { name: '恢复' }).click();
+    await expect(page.locator('.toast.is-error').last()).toContainText('模拟同步失败');
+    await expect(page.locator('.toast.is-success')).toHaveCount(0);
+    await page.reload();
+    await expect(media).toHaveCSS('background-image', /blob:/);
+    await openSettings(page, 'data');
+    const after = await exportJson(page, '.export-data');
+    expect(after.data.bookmarks).toEqual(original.data.bookmarks);
+    expect(after.data.settings.wallpaper).toEqual(original.data.settings.wallpaper);
+    expect(after.localMedia.image).toBe('data:image/png;base64,' + PIXEL_PNG);
+    expect(errors).toEqual([]);
+});
+
+test('discards late image decoding after switching back to the scene', async ({ page }) => {
+    const errors = await openExtension(page);
+    await openSettings(page, 'wallpaper');
+    await page.evaluate(() => {
+        const decode = HTMLImageElement.prototype.decode;
+        let count = 0;
+        HTMLImageElement.prototype.decode = async function () {
+            await decode.call(this);
+            if (this.src.startsWith('blob:') && ++count === 2) {
+                await new Promise(resolve => { window.__releaseImage = resolve; });
+                window.__decoded = true;
+            }
+        };
+    });
+    await page.locator('.upload-wallpaper input').setInputFiles({
+        name: 'test.png', mimeType: 'image/png', buffer: Buffer.from(PIXEL_PNG, 'base64')
+    });
+    await expect.poll(() => page.evaluate(() => Boolean(window.__releaseImage))).toBe(true);
+    await page.locator('.reset-wallpaper').click();
+    await expect.poll(() => page.evaluate(() => window.__readMockLocal().wallpaper.type)).toBe('gradient');
+    await expect(page.locator('.wallpaper-name')).toHaveText('Twilight Bay');
+    await page.evaluate(() => window.__releaseImage());
+    await expect.poll(() => page.evaluate(() => window.__decoded)).toBe(true);
+    await expect(page.locator('.wallpaper-media .scene')).toBeVisible();
+    await expect(page.locator('.wallpaper-media')).toHaveCSS('background-image', 'none');
     expect(errors).toEqual([]);
 });

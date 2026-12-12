@@ -7,19 +7,18 @@ const REMINDER_INTERVAL = 30 * 24 * 60 * 60 * 1000;
 
 /** Monthly reminder, shown only once there is something worth backing up. */
 export class BackupToast extends StoreElement {
-    protected readonly observedChanges = ['lastBackupPrompt', 'bookmarks', 'settings.layout'] as const;
-    private dismissed = false;
+    protected readonly observedChanges = ['lastBackupPrompt', 'nextBackupReminder', 'bookmarks', 'settings.layout'] as const;
 
     protected render(): void {
         const due = Date.now() - appStore.state.lastBackupPrompt >= REMINDER_INTERVAL;
-        this.hidden = !due || this.dismissed || !appStore.state.bookmarks.length || !appStore.state.settings.layout.backupReminder;
+        this.hidden = !due || Date.now() < (appStore.state.nextBackupReminder ?? 0) || !appStore.state.bookmarks.length || !appStore.state.settings.layout.backupReminder;
         if (this.hidden) {
             this.replaceChildren();
             return;
         }
         this.innerHTML = `
             <div class="backup-toast glass-panel" role="status">
-                <span>已经一个月没备份了，导出一份书签更安心</span>
+                <span>该备份书签了，导出一份更安心</span>
                 <div class="backup-actions">
                     <button class="pill-button backup-later" type="button">稍后</button>
                     <button class="pill-button primary backup-now" type="button">立即导出</button>
@@ -33,8 +32,7 @@ export class BackupToast extends StoreElement {
     private async finish(exportNow: boolean): Promise<void> {
         try {
             if (exportNow) await backupService.createBackup();
-            this.dismissed = true;
-            await appStore.setLastBackupPrompt();
+            else await appStore.snoozeBackup();
         } catch (error) {
             notifyError(error, '备份失败');
         }

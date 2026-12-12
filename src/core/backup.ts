@@ -61,6 +61,7 @@ export function sanitizeImportedData(value: unknown): AppState {
 export function sanitizeBookmarks(values: unknown[], mergeDuplicates = false): Bookmark[] {
     const bookmarks: Bookmark[] = [];
     const seen = new Set<string>();
+    const ids = new Set<string>();
     values.forEach((raw, index) => {
         if (!isRecord(raw)) return;
         const url = normalizeUrl(raw.url);
@@ -69,9 +70,12 @@ export function sanitizeBookmarks(values: unknown[], mergeDuplicates = false): B
         const key = `${folder}|${url}`;
         if (mergeDuplicates && seen.has(key)) return;
         seen.add(key);
-        const id = typeof raw.id === 'number' || typeof raw.id === 'string'
-            ? raw.id
-            : Date.now() + index;
+        let id = typeof raw.id === 'number' || typeof raw.id === 'string' ? raw.id : '';
+        if (!String(id).trim() || ids.has(String(id))) {
+            id = `recovered-${index}`;
+            while (ids.has(String(id))) id += '-';
+        }
+        ids.add(String(id));
         const order = Number(raw.order);
         bookmarks.push({
             id,
@@ -118,7 +122,7 @@ export function sanitizeSettings(value: unknown): AppSettings {
     const defaults = DEFAULT_SETTINGS;
     const searchEngines = ['google', 'bing', 'baidu', 'duckduckgo'];
     const wallpaperTypes = ['gradient', 'local', 'video'];
-    const wallpaperType = wallpaperTypes.includes(String(wallpaper.type))
+    const wallpaperType = typeof wallpaper.type === 'string' && wallpaperTypes.includes(wallpaper.type)
         ? wallpaper.type as WallpaperSettings['type']
         : defaults.wallpaper.type;
 
@@ -130,7 +134,7 @@ export function sanitizeSettings(value: unknown): AppSettings {
             showStatus: booleanOr(layout.showStatus, defaults.layout.showStatus),
             showRecent: booleanOr(layout.showRecent, defaults.layout.showRecent),
             openInNewTab: booleanOr(layout.openInNewTab, defaults.layout.openInNewTab),
-            searchEngine: searchEngines.includes(String(layout.searchEngine))
+            searchEngine: typeof layout.searchEngine === 'string' && searchEngines.includes(layout.searchEngine)
                 ? layout.searchEngine as LayoutSettings['searchEngine']
                 : defaults.layout.searchEngine,
             saveSearches: booleanOr(layout.saveSearches, defaults.layout.saveSearches),
@@ -160,7 +164,10 @@ export function sanitizeSettings(value: unknown): AppSettings {
 
 export function dataUrlToBlob(dataUrl: unknown): Blob | null {
     if (typeof dataUrl !== 'string' || !dataUrl.startsWith('data:')) return null;
-    const [header, payload] = dataUrl.split(',', 2);
+    const offset = dataUrl.indexOf(',');
+    if (offset < 0) return null;
+    const header = dataUrl.slice(0, offset);
+    const payload = dataUrl.slice(offset + 1);
     if (!payload) return null;
     const mime = header.match(/^data:([^;,]+)/)?.[1] ?? 'application/octet-stream';
     try {
@@ -192,7 +199,7 @@ function sanitizeFraming(value: unknown): WallpaperFraming {
     const source = isRecord(value) ? value : {};
     const fallback = DEFAULT_SETTINGS.wallpaper.framing;
     return {
-        scale: clampNumber(source.scale, 0.1, 5, fallback.scale),
+        scale: clampNumber(source.scale, 0.0001, 5, fallback.scale),
         x: clampNumber(source.x, 0, 1, fallback.x),
         y: clampNumber(source.y, 0, 1, fallback.y)
     };

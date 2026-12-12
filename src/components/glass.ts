@@ -31,8 +31,19 @@ export class GlassSystem extends HTMLElement {
     });
     /** Added or removed controls are picked up here; class and visibility changes only re-measure. */
     private readonly mutationObserver = new MutationObserver((records) => {
-        if (records.some((record) => record.type === 'childList')) this.scan();
-        this.wake();
+        let scan = false;
+        let moved = false;
+        const includesGlass = (node: Node) => node instanceof Element && (node.matches(GLASS_SELECTOR) || node.querySelector(GLASS_SELECTOR));
+        for (const record of records) {
+            if (record.type === 'childList') {
+                scan ||= [...record.addedNodes, ...record.removedNodes].some(includesGlass);
+            } else if (record.target === document.body) {
+                if (!document.body.classList.contains('reduce-transparency')) this.tracked.forEach((_, element) => this.refract(element));
+                moved = true;
+            } else if (includesGlass(record.target)) moved = true;
+        }
+        if (scan) this.scan();
+        if (scan || moved) this.wake();
     });
     private listeners: AbortController | null = null;
     private hovered: HTMLElement | null = null;
@@ -77,6 +88,8 @@ export class GlassSystem extends HTMLElement {
         cancelAnimationFrame(this.frame);
         this.frame = 0;
         this.hdr.disconnect();
+        this.filters.clear();
+        this.tracked.clear();
     }
 
     /** Picks up glass controls added since the last look and forgets removed ones. */
@@ -96,6 +109,7 @@ export class GlassSystem extends HTMLElement {
 
     /** Points the control's backdrop at a filter built for its exact size and corner radius. */
     private refract(element: HTMLElement): void {
+        if (document.body.classList.contains('reduce-transparency')) return;
         const state = this.tracked.get(element);
         const width = element.offsetWidth;
         const height = element.offsetHeight;
