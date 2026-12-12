@@ -1,5 +1,5 @@
 import { appStore } from '../core/store';
-import { escapeHtml, faviconUrl, truncate } from '../core/utils';
+import { DEFAULT_ICON, escapeHtml, faviconUrl, truncate } from '../core/utils';
 import { StoreElement } from './base';
 import { ICONS } from './icons';
 import { hostOf } from './site-icon';
@@ -19,6 +19,7 @@ export class StatusStrip extends StoreElement {
     private refreshTimer = 0;
     private refreshToken = 0;
     private battery: BatteryEvents | null = null;
+    private showStatus = false;
 
     connectedCallback(): void {
         super.connectedCallback();
@@ -53,9 +54,9 @@ export class StatusStrip extends StoreElement {
         if (document.visibilityState === 'visible') void this.refresh();
     };
 
-    /** Only sound starting or stopping, muting, or the playing tab's title matter; page loads elsewhere do not. */
-    private readonly onTabUpdated = (tabId: number, change: { audible?: boolean; mutedInfo?: unknown; title?: string }): void => {
-        if ('audible' in change || 'mutedInfo' in change || ('title' in change && tabId === this.status.media?.id)) this.scheduleRefresh();
+    /** Only sound starting or stopping, muting, or the playing tab's title/URL matter; page loads elsewhere do not. */
+    private readonly onTabUpdated = (tabId: number, change: { audible?: boolean; mutedInfo?: unknown; title?: string; url?: string }): void => {
+        if ('audible' in change || 'mutedInfo' in change || (('title' in change || 'url' in change) && tabId === this.status.media?.id)) this.scheduleRefresh();
     };
 
     /** Bursts of events (a download starting fires several) collapse into one read. */
@@ -65,16 +66,18 @@ export class StatusStrip extends StoreElement {
     };
 
     protected handleStoreChange(): void {
+        if (this.showStatus === appStore.state.settings.layout.showStatus) return;
         this.render();
         void this.refresh();
     }
 
     protected render(): void {
+        this.showStatus = appStore.state.settings.layout.showStatus;
         // A redraw replaces the buttons; whichever one had focus gets it back.
         const focused = this.contains(document.activeElement)
             ? ['media-open', 'media-mute', 'download-capsule'].find((name) => document.activeElement?.classList.contains(name))
             : undefined;
-        this.hidden = !appStore.state.settings.layout.showStatus;
+        this.hidden = !this.showStatus;
         const { media, downloads, battery } = this.status;
         const muteLabel = media?.muted ? '取消静音' : '静音';
         this.innerHTML = [
@@ -94,6 +97,10 @@ export class StatusStrip extends StoreElement {
             battery ? `<span data-glass class="glass glass-dark capsule battery-capsule ${battery.level <= 0.2 && !battery.charging ? 'is-low' : ''}" title="${battery.charging ? '正在充电' : '正在使用电池'}">${battery.charging ? ICONS.bolt : ICONS.battery}<span class="visually-hidden">${battery.charging ? '正在充电，电量' : '正在使用电池，电量'}</span><span>${Math.round(battery.level * 100)}%</span></span>` : ''
         ].join('');
         if (focused) this.querySelector<HTMLElement>(`.${focused}`)?.focus();
+        this.querySelector<HTMLImageElement>('.media-art')?.addEventListener('error', (event) => {
+            const image = event.currentTarget as HTMLImageElement;
+            if (image.src !== DEFAULT_ICON) image.src = DEFAULT_ICON;
+        });
         this.querySelector('.media-open')?.addEventListener('click', () => {
             if (media) void showTab(media).catch(notifyError);
         });
@@ -135,7 +142,7 @@ export class StatusStrip extends StoreElement {
                 windowId: tab.windowId,
                 title: tab.title || '正在播放',
                 host: hostOf(tab.url ?? '') || '其他',
-                icon: tab.url ? faviconUrl(tab.url, 64) : '',
+                icon: tab.url ? faviconUrl(tab.url, 64) : DEFAULT_ICON,
                 muted: Boolean(tab.mutedInfo?.muted)
             } : null,
             downloads: downloads.map((item) => item.id),

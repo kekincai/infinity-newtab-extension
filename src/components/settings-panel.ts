@@ -40,11 +40,14 @@ export class SettingsPanel extends StoreElement {
     private mediaUsageKey = '';
     private stopWatchingDisplay: (() => void) | null = null;
 
+    private readonly onHdrState = () => this.syncHdrDescription();
+
     connectedCallback(): void {
         super.connectedCallback();
         this.orient();
         this.narrow.addEventListener('change', this.orient);
-        this.stopWatchingDisplay = onHdrDisplayChange(() => this.syncHdrDescription());
+        this.stopWatchingDisplay = onHdrDisplayChange(this.onHdrState);
+        document.addEventListener('hdr-state', this.onHdrState);
         document.addEventListener('paste', this.onPaste);
     }
 
@@ -75,13 +78,16 @@ export class SettingsPanel extends StoreElement {
         super.disconnectedCallback();
         this.stopWatchingDisplay?.();
         this.stopWatchingDisplay = null;
+        document.removeEventListener('hdr-state', this.onHdrState);
         document.removeEventListener('paste', this.onPaste);
         this.narrow.removeEventListener('change', this.orient);
         this.releasePreview();
     }
 
-    protected handleStoreChange(): void {
+    protected handleStoreChange(changes?: string[]): void {
         this.syncControls(appStore.state.settings);
+        if (!changes || changes.includes('settings.appearance')) this.syncHdrDescription();
+        if (!changes || changes.includes('settings.wallpaper')) this.mediaUsageKey = '';
         if (this.openState) this.refreshVisible();
     }
 
@@ -189,7 +195,7 @@ export class SettingsPanel extends StoreElement {
         return pane('data', '数据', `
             ${group('', `
                 ${infoRow('Chrome 同步', '<span class="sync-summary"></span>', '<span class="row-value sync-usage"></span>')}
-                ${infoRow('本地媒体', '视频与图片壁纸保存在本机，不占用同步空间', '<span class="row-value media-usage"></span><button class="pill-button" data-recover="image" hidden>找回图片</button><button class="pill-button" data-recover="video" hidden>找回视频</button>')}
+                ${infoRow('本地媒体', '视频与图片壁纸保存在本机，不占用同步空间', '<span class="row-value media-usage"></span><button class="pill-button" type="button" data-recover="image" hidden>找回图片</button><button class="pill-button" type="button" data-recover="video" hidden>找回视频</button>')}
             `)}
             ${group('备份', `
                 ${infoRow('导出备份', '书签、设置和本地壁纸，一个 JSON 文件', '<button class="pill-button export-data" type="button">导出…</button>')}
@@ -259,10 +265,16 @@ export class SettingsPanel extends StoreElement {
                 void this.applySegment(groupElement.dataset.segment ?? '', button.dataset.value ?? '');
             }));
             groupElement.addEventListener('keydown', (event) => {
-                if (event.key !== 'ArrowLeft' && event.key !== 'ArrowRight') return;
-                event.preventDefault();
                 const current = buttons.indexOf(document.activeElement as HTMLButtonElement);
-                const next = buttons[(current + (event.key === 'ArrowRight' ? 1 : -1) + buttons.length) % buttons.length];
+                const target = {
+                    ArrowRight: (current + 1) % buttons.length,
+                    ArrowLeft: (current - 1 + buttons.length) % buttons.length,
+                    Home: 0,
+                    End: buttons.length - 1
+                }[event.key];
+                if (target === undefined) return;
+                event.preventDefault();
+                const next = buttons[target];
                 buttons.forEach((button) => { button.tabIndex = button === next ? 0 : -1; });
                 next.focus();
             });
@@ -317,7 +329,7 @@ export class SettingsPanel extends StoreElement {
         windowElement.addEventListener('dragover', this.onDragOver);
         windowElement.addEventListener('dragleave', this.onDragLeave);
         windowElement.addEventListener('drop', this.onDrop);
-        this.querySelector('.reset-wallpaper')?.addEventListener('click', () => void resetWallpaper().catch(notifyError));
+        this.querySelector('.reset-wallpaper')?.addEventListener('click', (event) => void this.withBusy(event.currentTarget as HTMLElement, resetWallpaper));
         this.querySelector('.reset-framing')?.addEventListener('click', () => {
             document.querySelector<WallpaperSurface>('wallpaper-surface')?.resetFraming();
             // The button hides once the framing is back to default; focus moves to its neighbour rather than being lost.
@@ -338,9 +350,10 @@ export class SettingsPanel extends StoreElement {
             const input = event.target as HTMLInputElement;
             const file = input.files?.[0];
             input.value = '';
-            if (file) void this.importData(file);
+            const button = this.querySelector<HTMLElement>('.import-data button')!;
+            if (file) void this.withBusy(button, () => this.importData(file));
         });
-        this.querySelector('.reset-data')?.addEventListener('click', () => void this.resetData());
+        this.querySelector('.reset-data')?.addEventListener('click', (event) => void this.withBusy(event.currentTarget as HTMLElement, () => this.resetData()));
     }
 
     private selectPane(target: Pane): void {
@@ -386,7 +399,7 @@ export class SettingsPanel extends StoreElement {
         this.querySelectorAll<HTMLElement>('.settings-pane').forEach((paneElement) => {
             let paneMatches = 0;
             paneElement.querySelectorAll<HTMLElement>('.setting-row').forEach((row) => {
-                const match = (row.dataset.search ?? row.textContent ?? '').toLowerCase().includes(query);
+                const match = `${row.dataset.search ?? ''} ${row.textContent ?? ''}`.toLowerCase().includes(query);
                 row.hidden = !match;
                 if (match) paneMatches += 1;
             });
@@ -478,6 +491,8 @@ export class SettingsPanel extends StoreElement {
         if (reset) reset.hidden = wallpaper.type === 'gradient';
         const resetFraming = this.querySelector<HTMLElement>('.reset-framing');
         if (resetFraming) resetFraming.hidden = isDefault(wallpaper.framing);
+        const wallpaperName = this.querySelector<HTMLElement>('.wallpaper-name');
+        if (wallpaperName) wallpaperName.textContent = wallpaperLabel(wallpaper);
     }
 
     private async withBusy(control: HTMLElement, task: () => Promise<void>): Promise<void> {
@@ -692,21 +707,21 @@ export class SettingsPanel extends StoreElement {
     }
 
     private async importData(file: File): Promise<void> {
-        try {
-            if (file.size > 64 * 1024 * 1024 && !await confirmAction({
-                title: '读取大型备份？', body: `文件大小为 ${formatBytes(file.size)}，解析需要额外内存。`, confirmText: '继续'
-            })) return;
-            const { state, media, dropped } = await backupService.prepare(await backupService.read(file));
-            const confirmed = await confirmAction({
-                title: '从备份恢复？',
-                body: `当前 ${appStore.state.bookmarks.length} 个书签将替换为 ${state.bookmarks.length} 个。${dropped ? '已过滤 ' + dropped + ' 条无效或重复记录。' : ''}文件夹、设置和最近搜索也会替换并同步。${media ? '本机壁纸会被替换。' : '保留本机壁纸。'}建议先导出当前数据。`,
-                confirmText: '恢复',
-                danger: true
-            });
-            if (!confirmed) return;
-            await appStore.replaceImportedData(state, media);
-            notify('已从备份恢复', 'success');
-        } catch (error) { notifyError(error); }
+        if (file.size > 64 * 1024 * 1024 && !await confirmAction({
+            title: '读取大型备份？', body: `文件大小为 ${formatBytes(file.size)}，解析需要额外内存。`, confirmText: '继续'
+        })) return;
+        const { state, media, dropped } = await backupService.prepare(await backupService.read(file));
+        const confirmed = await confirmAction({
+            title: '从备份恢复？',
+            body: `当前 ${appStore.state.bookmarks.length} 个书签将替换为 ${state.bookmarks.length} 个。${dropped ? '已过滤 ' + dropped + ' 条无效或重复记录。' : ''}文件夹、设置和最近搜索也会替换并同步。${media ? '本机壁纸会被替换。' : '保留本机壁纸。'}建议先导出当前数据。`,
+            confirmText: '恢复',
+            danger: true
+        });
+        if (!confirmed) return;
+        await appStore.replaceImportedData(state, media);
+        this.mediaUsageKey = '';
+        if (this.openState) this.refreshVisible();
+        notify('已从备份恢复', 'success');
     }
 
     private async resetData(): Promise<void> {
@@ -717,10 +732,10 @@ export class SettingsPanel extends StoreElement {
             danger: true
         });
         if (!confirmed) return;
-        try {
-            await appStore.reset();
-            notify('已清空所有数据', 'success');
-        } catch (error) { notifyError(error); }
+        await appStore.reset();
+        this.mediaUsageKey = '';
+        if (this.openState) this.refreshVisible();
+        notify('已清空所有数据', 'success');
     }
 }
 

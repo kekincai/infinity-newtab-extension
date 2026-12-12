@@ -18,7 +18,7 @@ export function findBookmark(id: string): Bookmark | undefined {
     return appStore.state.bookmarks.find((item) => String(item.id) === String(id));
 }
 
-export function bookmarksIn(folder: string): Bookmark[] {
+function bookmarksIn(folder: string): Bookmark[] {
     return appStore.state.bookmarks.filter((bookmark) => bookmark.folder === folder).sort(compareBookmarks);
 }
 
@@ -131,7 +131,7 @@ export async function renameFolder(folder: string): Promise<void> {
 export async function deleteFolder(folder: string): Promise<void> {
     const count = bookmarksIn(folder).length;
     const confirmed = await confirmAction({
-        title: `删除文件夹“${folder}”？`,
+        title: `删除文件夹“${folderLabel(folder)}”？`,
         body: count ? `其中的 ${count} 个书签会移到“${folderLabel(ROOT_FOLDER)}”，不会被删除。` : '这个文件夹是空的。',
         confirmText: '删除',
         danger: true

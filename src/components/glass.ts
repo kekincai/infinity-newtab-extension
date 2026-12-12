@@ -38,14 +38,23 @@ export class GlassSystem extends HTMLElement {
             if (record.type === 'childList') {
                 scan ||= [...record.addedNodes, ...record.removedNodes].some(includesGlass);
             } else if (record.target === document.body) {
-                if (!document.body.classList.contains('reduce-transparency')) this.tracked.forEach((_, element) => this.refract(element));
+                const reduced = document.body.classList.contains('reduce-transparency');
+                if (reduced !== this.reducedTransparency) {
+                    this.reducedTransparency = reduced;
+                    if (reduced) this.clearFilters();
+                    else this.tracked.forEach((_, element) => this.refract(element));
+                }
+                if (this.hdr.active) moved = true;
+            } else if (this.hdr.active && !moved && includesGlass(record.target)) {
                 moved = true;
-            } else if (includesGlass(record.target)) moved = true;
+            }
         }
         if (scan) this.scan();
         if (scan || moved) this.wake();
     });
     private listeners: AbortController | null = null;
+    private stopWatchingDpr: (() => void) | null = null;
+    private reducedTransparency = false;
     private hovered: HTMLElement | null = null;
     private pointer = { x: -1e4, y: -1e4 };
     private smoothPointer = { x: -1e4, y: -1e4 };
@@ -63,8 +72,10 @@ export class GlassSystem extends HTMLElement {
         this.defs.setAttribute('aria-hidden', 'true');
         this.defs.innerHTML = '<defs></defs>';
         this.append(this.defs, this.hdr.canvas);
+        this.reducedTransparency = document.body.classList.contains('reduce-transparency');
         this.hdr.connect();
         this.scan();
+        this.watchDpr();
         this.mutationObserver.observe(document.body, { childList: true, subtree: true, attributes: true, attributeFilter: ['class', 'hidden'] });
         this.listeners = new AbortController();
         const { signal } = this.listeners;
@@ -83,6 +94,8 @@ export class GlassSystem extends HTMLElement {
     disconnectedCallback(): void {
         this.resizeObserver.disconnect();
         this.mutationObserver.disconnect();
+        this.stopWatchingDpr?.();
+        this.stopWatchingDpr = null;
         this.listeners?.abort();
         this.listeners = null;
         cancelAnimationFrame(this.frame);
@@ -151,6 +164,30 @@ export class GlassSystem extends HTMLElement {
         this.filters.delete(key);
     }
 
+    /** Drops all SVG refraction filters when transparency is disabled. */
+    private clearFilters(): void {
+        this.tracked.forEach((state, element) => {
+            if (!state.shapeKey) return;
+            this.release(state.shapeKey);
+            state.shapeKey = '';
+            element.style.removeProperty('--glass-backdrop');
+            delete element.dataset.glassFilter;
+        });
+    }
+
+    /** Rebuilds refraction maps when the window moves between displays with different pixel densities. */
+    private watchDpr(): void {
+        this.stopWatchingDpr?.();
+        const media = window.matchMedia(`(resolution: ${window.devicePixelRatio || 1}dppx)`);
+        const onChange = () => {
+            this.watchDpr();
+            if (!this.reducedTransparency) this.tracked.forEach((_, element) => this.refract(element));
+            this.wake();
+        };
+        media.addEventListener('change', onChange, { once: true });
+        this.stopWatchingDpr = () => media.removeEventListener('change', onChange);
+    }
+
     private readonly onPointerMove = (event: PointerEvent): void => {
         this.pointer = { x: event.clientX, y: event.clientY };
         const element = event.target instanceof Element ? event.target.closest<HTMLElement>(GLASS_SELECTOR) : null;
@@ -160,7 +197,7 @@ export class GlassSystem extends HTMLElement {
             // Hover can lift or scale a control, so its rim is measured again.
             this.wake();
         }
-        if (element) {
+        if (element && !this.reducedTransparency) {
             // The CSS light under the pointer; :hover fades it in and out.
             const rect = element.getBoundingClientRect();
             element.style.setProperty('--glint-x', `${event.clientX - rect.left}px`);
@@ -176,12 +213,14 @@ export class GlassSystem extends HTMLElement {
 
     /** The layout may have changed: re-measure for a moment; the loop stops by itself once nothing moves. */
     private readonly wake = (): void => {
+        if (!this.hdr.active) return;
         this.measureUntil = performance.now() + SETTLE_MS;
         this.ease();
     };
 
     /** Only the pointer moved: the light eases towards it over rims already measured. */
     private ease(): void {
+        if (!this.hdr.active) return;
         this.settleUntil = performance.now() + SETTLE_MS;
         if (!this.frame) this.frame = requestAnimationFrame(this.tick);
     }

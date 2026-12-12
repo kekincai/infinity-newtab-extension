@@ -33,7 +33,8 @@ export class WallpaperBadge extends HTMLElement {
         button.setAttribute('aria-label', '暂停动态壁纸');
         button.disabled = Boolean(reason);
         button.title = reason || (paused ? '播放动态壁纸' : '暂停动态壁纸');
-        button.setAttribute('aria-description', reason);
+        if (reason) button.setAttribute('aria-description', reason);
+        else button.removeAttribute('aria-description');
         if (button.getAttribute('aria-pressed') === String(paused)) return;
         button.setAttribute('aria-pressed', String(paused));
         button.innerHTML = paused ? ICONS.play : ICONS.pause;

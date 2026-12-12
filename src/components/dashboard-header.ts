@@ -20,22 +20,35 @@ export class DashboardHeader extends StoreElement {
 
     /** Background tabs and sleep delay timers, so a tab coming back corrects the time at once. */
     private readonly onVisibility = (): void => {
-        if (document.visibilityState !== 'visible') return;
+        if (document.visibilityState !== 'visible') {
+            window.clearTimeout(this.clockTimer);
+            this.clockTimer = 0;
+            return;
+        }
+        if (this.hidden) return;
         this.updateClock();
         this.scheduleTick();
     };
 
     protected render(): void {
         this.hidden = !appStore.state.settings.layout.showClock;
+        if (this.hidden) {
+            window.clearTimeout(this.clockTimer);
+            this.clockTimer = 0;
+            return;
+        }
         if (!this.querySelector('.hero-time')) {
             this.innerHTML = '<p class="hero-date" id="date"></p><time class="hero-time" id="time">--:--</time>';
         }
         this.updateClock();
+        this.scheduleTick();
     }
 
     /** Wakes up on the minute boundary instead of polling every second. */
     private scheduleTick(): void {
         window.clearTimeout(this.clockTimer);
+        this.clockTimer = 0;
+        if (this.hidden || document.visibilityState !== 'visible') return;
         const now = new Date();
         const delay = 60000 - (now.getSeconds() * 1000 + now.getMilliseconds()) + 20;
         this.clockTimer = window.setTimeout(() => {

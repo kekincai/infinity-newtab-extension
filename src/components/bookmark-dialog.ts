@@ -9,12 +9,26 @@ export class BookmarkDialog extends HTMLElement {
 
     connectedCallback(): void {
         document.addEventListener('open-bookmark-dialog', this.onOpen as EventListener);
+        appStore.addEventListener('change', this.onStoreChange);
     }
 
     disconnectedCallback(): void {
         document.removeEventListener('open-bookmark-dialog', this.onOpen as EventListener);
+        appStore.removeEventListener('change', this.onStoreChange);
         this.close();
     }
+
+    private readonly onStoreChange = (event: Event): void => {
+        const changes = (event as CustomEvent<{ changes?: string[] }>).detail?.changes;
+        if (changes && !changes.includes('folders')) return;
+        const select = this.querySelector<HTMLSelectElement>('dialog[open] select[name="folder"]');
+        if (!select) return;
+        const current = select.value;
+        const selected = appStore.state.folders.includes(current) ? current : ROOT_FOLDER;
+        select.innerHTML = appStore.state.folders
+            .map((item) => `<option value="${escapeHtml(item)}" ${item === selected ? 'selected' : ''}>${escapeHtml(folderLabel(item))}</option>`)
+            .join('');
+    };
 
     private readonly onOpen = (event: CustomEvent<DialogDetail>): void => {
         this.open(event.detail);
@@ -75,13 +89,21 @@ export class BookmarkDialog extends HTMLElement {
         };
         preview.addEventListener('error', () => { preview.src = DEFAULT_ICON; });
         updatePreview();
-        urlInput.addEventListener('input', () => {
+        const clearError = () => {
             error.hidden = true;
             urlInput.removeAttribute('aria-invalid');
             urlInput.removeAttribute('aria-describedby');
+        };
+        urlInput.addEventListener('input', () => {
+            clearError();
             updatePreview();
         });
-        iconInput.addEventListener('change', updatePreview);
+        iconInput.addEventListener('input', () => {
+            clearError();
+            updatePreview();
+        });
+        form.querySelector<HTMLInputElement>('input[name="name"]')?.addEventListener('input', clearError);
+        form.querySelector<HTMLSelectElement>('select[name="folder"]')?.addEventListener('change', clearError);
         form.querySelector('.cancel-dialog')?.addEventListener('click', () => this.close());
         // Escape and clicks outside close it natively; the element is emptied once it has gone.
         dialog.addEventListener('close', () => {

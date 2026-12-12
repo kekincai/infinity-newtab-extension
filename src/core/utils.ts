@@ -38,8 +38,9 @@ export function addressFromInput(text: string): string {
 
 export function sanitizeRemoteUrl(value: unknown, allowImageData = false): string {
     if (typeof value !== 'string') return '';
-    if (allowImageData && value.startsWith('data:image/')) return value;
-    const url = URL.parse(value);
+    const text = value.trim();
+    if (allowImageData && text.startsWith('data:image/')) return text;
+    const url = URL.parse(text);
     return url?.protocol === 'https:' ? url.href : '';
 }
 
@@ -133,9 +134,30 @@ function domainLabel(host: string): string {
     return parts[parts.length - suffixLength(parts) - 1] ?? host;
 }
 
+const COMMON_TLDS = new Set([
+    'com', 'org', 'net', 'edu', 'gov', 'mil', 'int', 'io', 'co', 'ai', 'app', 'dev', 'me', 'cc', 'tv', 'gg',
+    'cn', 'hk', 'tw', 'jp', 'kr', 'uk', 'de', 'fr', 'au', 'ca', 'in', 'sg', 'br', 'nz', 'ru', 'nl', 'eu', 'us',
+    'ch', 'se', 'no', 'es', 'it', 'pl', 'be', 'at', 'info', 'biz', 'xyz', 'top', 'site', 'online', 'tech',
+    'page', 'run', 'moe', 'ac', 'so', 'sh', 'to', 'fm', 'ly', 'im', 'is', 'la', 'pro', 'cloud', 'space',
+    'local', 'localhost', 'test', 'example', 'internal'
+]);
+
 /** True for names that are only an address, such as “www.google.com” or “https://v2ex.com/”. */
 export function isAddressLike(value: string): boolean {
-    return /^(https?:\/\/)?[\w-]+(\.[\w-]+)+(:\d+)?(\/\S*)?$/i.test(value.trim());
+    const text = value.trim();
+    if (!text || /\s/.test(text)) return false;
+    if (/^https?:\/\//i.test(text)) return Boolean(URL.parse(text));
+    if (/^www\./i.test(text)) return /^www\.[\w-]+(\.[\w-]+)+(:\d+)?(\/\S*)?$/i.test(text);
+    const parsed = URL.parse(`https://${text}`);
+    if (!parsed || parsed.username || parsed.password) return false;
+    const host = parsed.hostname;
+    if (LOCAL_HOST.test(host)) return true;
+    if (!host.includes('.')) return false;
+    const tld = host.slice(host.lastIndexOf('.') + 1).toLowerCase();
+    if (!COMMON_TLDS.has(tld) && !tld.startsWith('xn--')) return false;
+    // A bare mixed-case `Name.TLD` without port or path (e.g. `Socket.IO`) is a brand title, not a URL.
+    if (!parsed.port && !text.includes('/') && text !== text.toLowerCase()) return false;
+    return true;
 }
 
 export function truncate(value: unknown, maxLength: number): string {

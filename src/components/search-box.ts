@@ -1,4 +1,4 @@
-import { historyChanges, invalidateHistory, loadRecentSites, siteKey } from '../core/history';
+import { clearHistoryCache, historyChanges, loadRecentSites, siteKey } from '../core/history';
 import { appStore } from '../core/store';
 import type { Bookmark, RecentSite, SearchEngineKey } from '../core/types';
 import { addressFromInput, escapeHtml } from '../core/utils';
@@ -48,14 +48,25 @@ export class SearchBox extends StoreElement {
 
     connectedCallback(): void {
         historyChanges.addEventListener('clear', this.clearHistory);
+        this.addEventListener('focusout', this.onFocusOut);
         super.connectedCallback();
     }
 
     disconnectedCallback(): void {
         super.disconnectedCallback();
         historyChanges.removeEventListener('clear', this.clearHistory);
+        this.removeEventListener('focusout', this.onFocusOut);
         ++this.scan;
     }
+
+    private readonly onFocusOut = (event: FocusEvent): void => {
+        if (this.contains(event.relatedTarget as Node | null)) return;
+        this.closeResults();
+        if (this.summoned && !this.input.value) {
+            this.summoned = false;
+            this.render();
+        }
+    };
 
     private readonly clearHistory = (): void => {
         ++this.scan;
@@ -66,10 +77,15 @@ export class SearchBox extends StoreElement {
 
     protected render(): void {
         const { showSearch } = appStore.state.settings.layout;
+        if (showSearch) this.summoned = false;
         this.hidden = !showSearch && !this.summoned;
         const changed = this.showRecent !== appStore.state.settings.layout.showRecent;
         this.showRecent = appStore.state.settings.layout.showRecent;
-        if (changed && !this.showRecent) invalidateHistory();
+        if (changed && !this.showRecent) {
+            ++this.scan;
+            this.sites = [];
+            clearHistoryCache();
+        }
         if (this.querySelector('.search-field')) {
             this.renderResults(true);
             if (changed && this.hasFocus && this.showRecent) void this.loadSites();
@@ -122,14 +138,6 @@ export class SearchBox extends StoreElement {
             this.renderResults();
         });
         input.addEventListener('keydown', this.onKeyDown);
-        this.addEventListener('focusout', (event) => {
-            if (this.contains(event.relatedTarget as Node | null)) return;
-            this.closeResults();
-            if (this.summoned && !input.value) {
-                this.summoned = false;
-                this.render();
-            }
-        });
         // Picking with the mouse keeps the caret in the field.
         this.results.addEventListener('pointerdown', (event) => event.preventDefault());
         this.results.addEventListener('click', (event) => {

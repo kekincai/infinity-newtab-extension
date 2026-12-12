@@ -24,7 +24,7 @@ type View = { scale: number; x: number; y: number };
 type Box = { left: number; top: number; width: number; height: number };
 type Range = { min: number; max: number };
 
-export type FramingCallbacks = {
+type FramingCallbacks = {
     /** A gesture or a double-click has settled on a new framing. */
     save: (framing: WallpaperFraming) => void;
     /** Share of the window the picture covers (1 when it fills it), after every settled change. */
@@ -87,10 +87,12 @@ export class WallpaperFramer {
     /** The current framing in window-independent terms. */
     get framing(): WallpaperFraming {
         const box = this.box();
+        const width = Math.max(1, this.view.scale * box.width);
+        const height = Math.max(1, this.view.scale * box.height);
         return {
             scale: round(this.view.scale),
-            x: round(clamp((innerWidth / 2 - box.left - this.view.x) / (this.view.scale * box.width), 0, 1)),
-            y: round(clamp((innerHeight / 2 - box.top - this.view.y) / (this.view.scale * box.height), 0, 1))
+            x: round(clamp((innerWidth / 2 - box.left - this.view.x) / width, 0, 1)),
+            y: round(clamp((innerHeight / 2 - box.top - this.view.y) / height, 0, 1))
         };
     }
 
@@ -301,12 +303,14 @@ export class WallpaperFramer {
 
     /** Share of the window the picture covers. */
     private coverage(): number {
+        const area = innerWidth * innerHeight;
+        if (area <= 0) return 1;
         const box = this.box();
         const left = Math.max(0, box.left + this.view.x);
         const top = Math.max(0, box.top + this.view.y);
         const right = Math.min(innerWidth, box.left + this.view.x + box.width * this.view.scale);
         const bottom = Math.min(innerHeight, box.top + this.view.y + box.height * this.view.scale);
-        return Math.max(0, right - left) * Math.max(0, bottom - top) / (innerWidth * innerHeight);
+        return Math.max(0, right - left) * Math.max(0, bottom - top) / area;
     }
 
     private settleTo(target: View): void {

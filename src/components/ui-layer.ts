@@ -38,6 +38,8 @@ type ModalOptions = {
 };
 
 let modalCount = 0;
+let menuCount = 0;
+let watchingDialogs = false;
 
 /** Resolves with the input value (or '' without input) on confirm, null on cancel. */
 function openModal(options: ModalOptions): Promise<string | null> {
@@ -102,6 +104,14 @@ export function notify(message: string, kind: ToastKind = 'info', timeout = kind
         region.setAttribute('aria-label', '通知');
         document.body.append(region);
     }
+    if (!watchingDialogs) {
+        watchingDialogs = true;
+        // A persistent dialog (such as settings) can close and reopen later above the toast region.
+        document.addEventListener('close', () => {
+            const toastRegion = document.querySelector<HTMLElement>('.toast-region');
+            if (toastRegion) toastRegion.dataset.raised = '';
+        }, { capture: true });
+    }
     const toast = document.createElement('div');
     toast.className = `toast glass-panel app-notice is-${kind}`;
     toast.textContent = message;
@@ -122,11 +132,12 @@ export function notify(message: string, kind: ToastKind = 'info', timeout = kind
 
 /** Shown again only when a dialog has opened above it since, so the toasts already there do not flash. */
 function raise(region: HTMLElement): void {
+    const dialogs = [...document.querySelectorAll('dialog:modal')];
     if (!region.matches(':popover-open')) {
         region.showPopover();
+        region.dataset.raised = dialogs.length ? 'true' : '';
         return;
     }
-    const dialogs = [...document.querySelectorAll('dialog:modal')];
     if (dialogs.some((dialog) => region.compareDocumentPosition(dialog) & Node.DOCUMENT_POSITION_FOLLOWING || !region.dataset.raised)) {
         region.hidePopover();
         region.showPopover();
@@ -210,6 +221,7 @@ export function openMenu(items: MenuItem[], at: MenuAnchor, label: string): void
 
 /** Items as menu items; a heading names the group of items that follows it, up to the next separator. */
 function menuMarkup(items: MenuItem[]): string {
+    const id = ++menuCount;
     let html = '';
     let inGroup = false;
     const endGroup = () => {
@@ -222,7 +234,7 @@ function menuMarkup(items: MenuItem[]): string {
             html += '<hr>';
         } else if ('heading' in item) {
             endGroup();
-            html += `<div role="group" aria-labelledby="menu-heading-${index}"><span class="menu-heading" id="menu-heading-${index}" role="presentation">${escapeHtml(item.heading)}</span>`;
+            html += `<div role="group" aria-labelledby="menu-heading-${id}-${index}"><span class="menu-heading" id="menu-heading-${id}-${index}" role="presentation">${escapeHtml(item.heading)}</span>`;
             inGroup = true;
         } else {
             html += `<button type="button" role="menuitem" data-index="${index}" class="${item.danger ? 'danger' : ''}">${item.icon ? `<i aria-hidden="true">${item.icon}</i>` : '<i></i>'}<span>${escapeHtml(item.label)}</span></button>`;
@@ -236,11 +248,13 @@ function menuMarkup(items: MenuItem[]): string {
 function place(menu: HTMLElement, at: MenuAnchor): void {
     const anchor = at instanceof HTMLElement ? at.getBoundingClientRect() : null;
     const point = anchor ? { x: anchor.left, y: anchor.bottom + 6 } : at as { x: number; y: number };
-    const { width, height } = menu.getBoundingClientRect();
+    // Layout dimensions: getBoundingClientRect() would include the 0.96 opening scale.
+    const width = menu.offsetWidth;
+    const height = menu.offsetHeight;
     const flipsLeft = point.x > innerWidth - width - 8;
     const flipsUp = point.y + height > innerHeight - 8;
     menu.style.left = `${Math.max(8, Math.min(point.x, innerWidth - width - 8))}px`;
-    menu.style.top = `${flipsUp ? Math.max(8, point.y - height - (anchor ? anchor.height + 12 : 0)) : point.y}px`;
+    menu.style.top = `${flipsUp ? Math.max(8, point.y - height - (anchor ? anchor.height + 12 : 0)) : Math.max(8, point.y)}px`;
     menu.style.transformOrigin = `${flipsLeft ? 'right' : 'left'} ${flipsUp ? 'bottom' : 'top'}`;
 }
 

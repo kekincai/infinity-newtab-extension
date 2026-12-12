@@ -49,18 +49,18 @@ export class BookmarkIndex extends StoreElement {
     private recent: { sites: RecentSite[]; state: 'idle' | 'loading' | 'ready' | 'error'; error: string } = { sites: [], state: 'idle', error: '' };
 
     connectedCallback(): void {
-        this.addEventListener('click', this.onClick);
-        this.addEventListener('contextmenu', this.onContextMenu);
-        this.addEventListener('dragstart', this.onDragStart);
-        this.addEventListener('dragover', this.onDragOver);
-        this.addEventListener('dragleave', this.onDragLeave);
-        this.addEventListener('drop', this.onDrop);
-        this.addEventListener('dragend', this.onDragEnd);
-        this.addEventListener('wheel', this.onWheel, { passive: false });
-        this.addEventListener('focusin', this.onFocusIn);
-        this.addEventListener('focusout', this.onFocusOut);
         this.listeners = new AbortController();
         const { signal } = this.listeners;
+        this.addEventListener('click', this.onClick, { signal });
+        this.addEventListener('contextmenu', this.onContextMenu, { signal });
+        this.addEventListener('dragstart', this.onDragStart, { signal });
+        this.addEventListener('dragover', this.onDragOver, { signal });
+        this.addEventListener('dragleave', this.onDragLeave, { signal });
+        this.addEventListener('drop', this.onDrop, { signal });
+        this.addEventListener('dragend', this.onDragEnd, { signal });
+        this.addEventListener('wheel', this.onWheel, { passive: false, signal });
+        this.addEventListener('focusin', this.onFocusIn, { signal });
+        this.addEventListener('focusout', this.onFocusOut, { signal });
         window.addEventListener('resize', this.refit, { signal });
         historyChanges.addEventListener('clear', this.clearRecent, { signal });
         for (const element of document.querySelectorAll('.hero, backup-toast')) this.resizeObserver.observe(element);
@@ -208,7 +208,7 @@ export class BookmarkIndex extends StoreElement {
         const { sites, state } = this.recent;
         const items = state === 'ready'
             ? sites.slice(0, RECENT_LIMIT).map((site, index) => `
-                <li><a class="index-link" href="${escapeHtml(site.url)}" ${this.target()} rel="noopener noreferrer" data-recent-index="${index}" title="${escapeHtml(site.host)}">
+                <li><a class="index-link" href="${escapeHtml(site.url)}" ${this.target()} rel="noopener noreferrer" data-recent-index="${index}" data-focus-key="recent:${index}" title="${escapeHtml(site.host)}">
                     ${siteIcon({ url: site.url, name: site.title }, 'index-icon', ICON_SIZE)}<span class="index-name">${escapeHtml(site.title)}</span>
                 </a></li>`).join('')
             : '';
@@ -235,13 +235,15 @@ export class BookmarkIndex extends StoreElement {
         return innerHeight - hero.offsetTop - hero.offsetHeight - parseFloat(style.paddingBottom) - parseFloat(style.rowGap) - reserve - ROW_HEIGHT;
     }
 
-    private sizeKey(): string {
-        return `${this.getBoundingClientRect().width}x${window.innerHeight}:${this.availableHeight()}`;
+    private sizeKey(available: number): string {
+        return `${this.getBoundingClientRect().width}x${window.innerHeight}:${available}`;
     }
 
     /** A window resize and the resize observer both land here; only a real size change refits. */
     private readonly refit = (): void => {
-        if (this.sizeKey() !== this.fittedSize) this.fit();
+        const available = this.availableHeight();
+        const key = this.sizeKey(available);
+        if (key !== this.fittedSize) this.fit(available, key);
     };
 
     /**
@@ -249,12 +251,12 @@ export class BookmarkIndex extends StoreElement {
      * column fits the width; past that the index scrolls sideways. More rows only
      * ever narrow the index, so a binary search needs a few layouts, not one per row.
      */
-    private fit(): void {
+    private fit(available = this.availableHeight(), key = this.sizeKey(available)): void {
         const index = this.querySelector<HTMLElement>('.index');
         if (!index) return;
-        this.fittedSize = this.sizeKey();
+        this.fittedSize = key;
         const longest = Math.max(MIN_ROWS, ...[...index.querySelectorAll('.index-list')].map((list) => list.childElementCount));
-        const maxRows = Math.min(longest, Math.max(1, Math.floor(Math.min(this.availableHeight(), innerHeight * MAX_HEIGHT_SHARE) / ROW_HEIGHT)));
+        const maxRows = Math.min(longest, Math.max(1, Math.floor(Math.min(available, innerHeight * MAX_HEIGHT_SHARE) / ROW_HEIGHT)));
         const fits = (rows: number) => {
             index.style.setProperty('--rows', String(rows));
             return index.scrollWidth <= index.clientWidth + 1;
@@ -365,7 +367,7 @@ export class BookmarkIndex extends StoreElement {
 
     private readonly onDrop = (event: DragEvent): void => {
         const target = this.dropTarget(event);
-        const id = event.dataTransfer?.getData(BOOKMARK_TYPE) || this.draggingId;
+        const id = this.draggingId;
         this.clearDropTargets();
         if (!target || id === null) return;
         event.preventDefault();

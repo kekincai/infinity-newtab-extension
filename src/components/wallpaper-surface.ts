@@ -71,15 +71,17 @@ export class WallpaperSurface extends StoreElement {
         this.battery?.removeEventListener?.('chargingchange', this.syncPlayback);
         ++this.renderToken;
         this.appliedMediaKey = this.pendingMediaKey = this.failedMediaKey = '';
+        clearUnmuteWait();
         this.querySelectorAll('video').forEach(video => this.disposeVideo(video));
         this.releaseObjectUrl();
     }
 
     get state(): WallpaperState {
-        const { pauseOnBattery, pauseWhenHidden } = appStore.state.settings.wallpaper;
+        const { type, pauseOnBattery, pauseWhenHidden } = appStore.state.settings.wallpaper;
         const reason = pauseOnBattery && this.battery && !this.battery.charging ? '使用电池时已暂停'
             : pauseWhenHidden && document.hidden ? '标签页不可见时已暂停' : '';
-        return { animated: !this.appliedMediaKey.startsWith('local:'), paused: Boolean(reason) || this.userPaused, reason };
+        const animated = this.appliedMediaKey ? !this.appliedMediaKey.startsWith('local:') : type !== 'local';
+        return { animated, paused: Boolean(reason) || this.userPaused, reason };
     }
 
     togglePaused(): void {
@@ -202,7 +204,6 @@ export class WallpaperSurface extends StoreElement {
         if (!host) return;
         let candidateUrl = '';
         let candidateVideo: HTMLVideoElement | null = null;
-        let tone: ResolvedTheme = 'dark';
         try {
             if (wallpaper.type === 'video') {
                 const blob = await exclusive(() => mediaStore.get('video'));
@@ -226,7 +227,7 @@ export class WallpaperSurface extends StoreElement {
                 candidateVideo.style.removeProperty('visibility');
                 const video = candidateVideo;
                 const pixels = samplePixels(video);
-                tone = toneOf(pixels);
+                this.pictureTone = toneOf(pixels);
                 this.commitMedia(host, candidateVideo, candidateUrl, '');
                 this.setPicture({ width: video.videoWidth, height: video.videoHeight }, backdropOf(pixels));
                 candidateUrl = '';
@@ -241,12 +242,13 @@ export class WallpaperSurface extends StoreElement {
                 await image.decode();
                 if (token !== this.renderToken) return;
                 const pixels = samplePixels(image);
-                tone = toneOf(pixels);
+                this.pictureTone = toneOf(pixels);
                 this.commitMedia(host, null, candidateUrl, `url("${candidateUrl}")`);
                 this.setPicture({ width: image.naturalWidth, height: image.naturalHeight }, backdropOf(pixels));
                 candidateUrl = '';
             } else {
                 if (token !== this.renderToken) return;
+                this.pictureTone = 'dark';
                 this.commitMedia(host, null, '', '');
                 host.innerHTML = SCENE;
                 this.setPicture(SCENE_SIZE, SCENE_BACKDROP);
@@ -255,8 +257,6 @@ export class WallpaperSurface extends StoreElement {
             this.failedMediaKey = '';
             this.userPaused = false;
             this.syncPlayback();
-            this.pictureTone = tone;
-            this.reportTone();
         } catch (error) {
             if (token === this.renderToken) {
                 if (!this.appliedMediaKey) {
@@ -265,7 +265,6 @@ export class WallpaperSurface extends StoreElement {
                     this.appliedMediaKey = 'gradient:';
                     this.pictureTone = 'dark';
                     this.setPicture(SCENE_SIZE, SCENE_BACKDROP);
-                    this.reportTone();
                 }
                 this.syncPlayback();
                 this.failedMediaKey = mediaKey;
@@ -325,31 +324,37 @@ export class WallpaperSurface extends StoreElement {
 
 /** The video to unmute at the first gesture; one pair of listeners waits for it however often playback syncs. */
 let unmuteTarget: HTMLVideoElement | null = null;
-let waitingForGesture = false;
+let unmuteListener: (() => void) | null = null;
+
+function clearUnmuteWait(): void {
+    unmuteTarget = null;
+    if (!unmuteListener) return;
+    window.removeEventListener('pointerdown', unmuteListener, true);
+    window.removeEventListener('keydown', unmuteListener, true);
+    unmuteListener = null;
+}
 
 /** Unmuting before any user gesture would make Chrome pause the video, so wait for one. */
 function applySound(video: HTMLVideoElement, sound: boolean): void {
     if (!sound) {
         video.muted = true;
+        clearUnmuteWait();
         return;
     }
     if (navigator.userActivation?.hasBeenActive) {
         video.muted = false;
+        clearUnmuteWait();
         return;
     }
     unmuteTarget = video;
-    if (waitingForGesture) return;
-    waitingForGesture = true;
-    const unmute = () => {
-        window.removeEventListener('pointerdown', unmute, true);
-        window.removeEventListener('keydown', unmute, true);
-        waitingForGesture = false;
+    if (unmuteListener) return;
+    unmuteListener = () => {
         const target = unmuteTarget;
-        unmuteTarget = null;
+        clearUnmuteWait();
         if (target?.isConnected && appStore.state.settings.wallpaper.sound) target.muted = false;
     };
-    window.addEventListener('pointerdown', unmute, true);
-    window.addEventListener('keydown', unmute, true);
+    window.addEventListener('pointerdown', unmuteListener, true);
+    window.addEventListener('keydown', unmuteListener, true);
 }
 
 /** Twilight Bay: the built-in animated scene, drawn in SVG so it costs no download. */

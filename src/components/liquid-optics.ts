@@ -4,7 +4,7 @@ export type OpticalShape = {
     radius: number;
 };
 
-export type RefractionMap = {
+type RefractionMap = {
     displacement: string;
     maximumDisplacement: number;
 };
@@ -45,7 +45,7 @@ export function precalculateDisplacements(
     return Array.from({ length: samples }, (_, index) => {
         const distanceFromSide = index / samples;
         const height = surface(distanceFromSide);
-        const delta = distanceFromSide < 1 ? 0.0001 : -0.0001;
+        const delta = 0.0001;
         const derivative = (surface(distanceFromSide + delta) - height) / delta;
         const normalLength = Math.hypot(derivative, 1);
         const refracted = refract(-derivative / normalLength, -1 / normalLength);

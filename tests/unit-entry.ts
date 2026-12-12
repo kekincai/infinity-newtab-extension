@@ -1,16 +1,25 @@
 import assert from 'node:assert/strict';
 import { DEFAULT_SETTINGS, sanitizeImportedData, sanitizeSettings } from '../src/core/backup';
-import { BOOKMARK_CHUNKS_KEY, bookmarkChunkKey } from '../src/core/bookmark-storage';
+import { BOOKMARK_CHUNKS_KEY, bookmarkChunkKey, checkFolders, decodeBookmarks } from '../src/core/bookmark-storage';
 import { rankSites } from '../src/core/history';
 import { exclusive } from '../src/core/coordinator';
 import { backupService } from '../src/core/backup-service';
 import { mediaStore, type MediaSnapshot } from '../src/core/media-store';
-import { checkFolders, decodeBookmarks } from '../src/core/bookmark-storage';
-import { addressFromInput, cleanText } from '../src/core/utils';
-import { useOnlineWallpaper } from '../src/core/wallpaper-service';
 import { AppStore } from '../src/core/store';
+import { useOnlineWallpaper } from '../src/core/wallpaper-service';
+import {
+    addressFromInput,
+    bookmarkIcon,
+    bookmarkIconCanUpgrade,
+    bookmarkIconFallback,
+    bookmarkIconSrcSet,
+    cleanText,
+    faviconUrl,
+    isAddressLike,
+    normalizeUrl,
+    siteLabel
+} from '../src/core/utils';
 import { convexSquircle, precalculateDisplacements } from '../src/components/liquid-optics';
-import { bookmarkIcon, bookmarkIconCanUpgrade, bookmarkIconFallback, bookmarkIconSrcSet, faviconUrl, isAddressLike, normalizeUrl, siteLabel } from '../src/core/utils';
 
 const syncData: Record<string, unknown> = {};
 const localData: Record<string, unknown> = {};
@@ -249,7 +258,20 @@ assert.equal(siteLabel('docs.python.org'), 'Python');
 assert.equal(siteLabel('localhost'), 'localhost');
 assert.equal(siteLabel('192.168.1.1'), '192.168.1.1', 'IP 地址保持原样');
 assert.equal(isAddressLike('www.google.com'), true);
+assert.equal(isAddressLike('https://v2ex.com/'), true);
+assert.equal(isAddressLike('v2ex.com'), true);
+assert.equal(isAddressLike('localhost:3000'), true);
+assert.equal(isAddressLike('192.168.1.1'), true);
 assert.equal(isAddressLike('Google'), false);
+assert.equal(isAddressLike('Next.js'), false, '带点号的框架名或版本号不应被当作网址');
+assert.equal(isAddressLike('Vue.js'), false);
+assert.equal(isAddressLike('Node.js'), false);
+assert.equal(isAddressLike('Socket.IO'), false);
+assert.equal(isAddressLike('v2.0'), false);
+assert.equal(rankSites([
+    { url: 'http://portal.example/', title: '301 Moved', visitCount: 1 },
+    { url: 'https://portal.example/', title: 'Portal Home', visitCount: 20 }
+])[0].title, 'Portal Home', '首页标题应取自实际主访问源，而非先出现的跳转页');
 
 const opticalSamples = precalculateDisplacements(55, 63, convexSquircle, 1.5, 128);
 assert.equal(opticalSamples.length, 128, '折射场必须覆盖 SVG 颜色通道的 128 个径向取样位置');
@@ -313,6 +335,15 @@ async function testTransactions(): Promise<void> {
         store.addBookmark({ name: 'Big icon', url: 'https://big.example/', icon: `data:image/png;base64,${'A'.repeat(5000)}`, folder: '全部' }),
         /图标过大/,
         '过大的内嵌图标会撑爆同步配额，必须拒绝'
+    );
+    await assert.rejects(
+        store.addBookmark({ name: 'Bad icon', url: 'https://bad-icon.example/', icon: 'http://insecure.example/a.png', folder: '全部' }),
+        /图标网址必须以 https/,
+        '无效协议的自定义图标应明确提示而不是静默丢弃'
+    );
+    await assert.rejects(
+        store.addBookmark({ name: 'Long icon', url: 'https://long-icon.example/', icon: `https://assets.example/${'a'.repeat(2050)}.png`, folder: '全部' }),
+        /图标网址过长/
     );
 
     const countBeforeFailure = store.state.bookmarks.length;
@@ -547,6 +578,10 @@ async function testMediaTransactions(): Promise<void> {
     await failed.init();
     assert.match(failed.warning, /重试/);
     assert.equal(localData.wallpaper, undefined);
+    // A local-area echo while localData.wallpaper is still missing must not wipe the in-memory wallpaper.
+    announceChange([], 'local');
+    await settle();
+    assert.equal(failed.state.settings.wallpaper.value, 'local-99');
     const a = new AppStore(async () => true);
     const b = new AppStore(async () => true);
     await Promise.all([a.init(), b.init()]);

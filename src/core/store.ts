@@ -44,7 +44,7 @@ function initialState(): AppState {
 }
 
 /** Whether this device holds the picture or video a wallpaper setting points at. */
-export type MediaCheck = (kind: 'image' | 'video') => Promise<boolean>;
+type MediaCheck = (kind: 'image' | 'video') => Promise<boolean>;
 
 const hasStoredMedia: MediaCheck = async (kind) => Boolean(await mediaStore.get(kind));
 
@@ -266,7 +266,14 @@ export class AppStore extends EventTarget {
                 importCommit: id
             });
             if (media) {
-                await changeMedia(wallpaper ?? this.state.settings.wallpaper, next.settings.wallpaper, media, 'import', save);
+                const previous = wallpaper ?? this.state.settings.wallpaper;
+                if (state.settings.wallpaper.value && state.settings.wallpaper.value === previous.value) {
+                    state.settings = {
+                        ...state.settings,
+                        wallpaper: { ...state.settings.wallpaper, value: bumpWallpaperVersion(state.settings.wallpaper.value) }
+                    };
+                }
+                await changeMedia(previous, state.settings.wallpaper, media, 'import', save);
             } else {
                 // A data-only restore must not replace this device's wallpaper.
                 state.settings = { ...state.settings, wallpaper: wallpaper ?? this.state.settings.wallpaper };
@@ -291,7 +298,7 @@ export class AppStore extends EventTarget {
         return exclusive(async ({ wallpaper }) => {
             const previous = wallpaper ?? this.state.settings.wallpaper;
             const next = sanitizeSettings({ wallpaper: { ...previous, ...patch } }).wallpaper;
-            if (next.value && next.value === previous.value) next.value = next.value.replace(/\d+$/, n => String(Number(n) + 1));
+            if (next.value && next.value === previous.value) next.value = bumpWallpaperVersion(next.value);
             await changeMedia(previous, next, media, 'wallpaper');
             this.publishWallpaper(next);
         });
@@ -375,13 +382,15 @@ export class AppStore extends EventTarget {
         this.reloadSync ||= area === 'sync';
         if (this.reloadQueued) return;
         this.reloadQueued = true;
+        let started = false;
         void exclusive(async ({ wallpaper }) => {
+            started = true;
             const full = this.reloadSync;
             this.reloadSync = this.reloadQueued = false;
             if (full) await this.publish(this.read(await storageGet(null), wallpaper));
-            else this.publishWallpaper(sanitizeSettings({ wallpaper }).wallpaper);
+            else this.publishWallpaper(sanitizeSettings({ wallpaper: wallpaper ?? this.state.settings.wallpaper }).wallpaper);
         }).catch((error) => {
-            this.reloadQueued = false;
+            if (!started) this.reloadQueued = false;
             this.report(error);
         });
     };
@@ -467,7 +476,7 @@ const RECENT_SEARCH_BUDGET = 7600;
 const RECENT_SEARCH_LIMIT = 20;
 
 /** The newest searches that fit one sync item; older ones drop off first. */
-export function fitRecentSearches(searches: string[]): string[] {
+function fitRecentSearches(searches: string[]): string[] {
     const encoder = new TextEncoder();
     const kept: string[] = [];
     let size = encoder.encode('recentSearches[]').length;
@@ -496,9 +505,14 @@ function normalizeBookmarkInput(
     const url = normalizeUrl(input.url);
     if (!url) throw new Error('请输入有效的网址');
     if (url.length > 2048) throw new Error('网址过长，无法同步保存');
-    const icon = sanitizeRemoteUrl(input.icon, true);
+    const rawIcon = typeof input.icon === 'string' ? input.icon.trim() : '';
+    const icon = sanitizeRemoteUrl(rawIcon, true);
+    if (rawIcon && !icon) throw new Error('图标网址必须以 https:// 或 data:image/ 开头');
     if (icon.startsWith('data:') && icon.length > MAX_INLINE_ICON_LENGTH) {
         throw new Error('内嵌图标过大，请改用图标网址');
+    }
+    if (icon.startsWith('https:') && icon.length > 2048) {
+        throw new Error('图标网址过长，无法同步保存');
     }
     const folder = requireFolder(state.folders, input.folder);
     return {
@@ -514,6 +528,10 @@ function normalizeBookmarkInput(
 function normalizeFolderOrder(bookmarks: Bookmark[], folder: string): void {
     bookmarks.filter((bookmark) => bookmark.folder === folder).sort(compareBookmarks)
         .forEach((bookmark, index) => { bookmark.order = index; });
+}
+
+function bumpWallpaperVersion(value: string): string {
+    return value.replace(/\d+$/, (digits) => String(Number(digits) + 1));
 }
 
 export const appStore = new AppStore();

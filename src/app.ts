@@ -47,11 +47,12 @@ class InfinityNewTabApp extends HTMLElement {
         this.innerHTML = '<div class="app-loading" role="status"><span></span><p>正在载入书签…</p></div>';
         try {
             await appStore.init();
+            if (!this.isConnected) return;
             this.updateClasses();
-            this.render();
             // Every page-wide listener shares one signal, so disconnecting removes them all.
             this.listeners = new AbortController();
             const { signal } = this.listeners;
+            this.render(signal);
             if (appStore.warning) notify(appStore.warning, 'error', 10000);
             appStore.addEventListener('warning', () => notify(appStore.warning, 'error', 10000), { signal });
             appStore.addEventListener('change', this.onStoreChange, { signal });
@@ -73,9 +74,9 @@ class InfinityNewTabApp extends HTMLElement {
         window.clearTimeout(this.idleTimer);
     }
 
-    private render(): void {
-        this.addEventListener('wallpaper-error', this.onWallpaperError as EventListener);
-        this.addEventListener('wallpaper-tone', this.onWallpaperTone as EventListener);
+    private render(signal: AbortSignal): void {
+        this.addEventListener('wallpaper-error', this.onWallpaperError as EventListener, { signal });
+        this.addEventListener('wallpaper-tone', this.onWallpaperTone as EventListener, { signal });
         this.innerHTML = `
             <wallpaper-surface></wallpaper-surface>
             <div class="home">
@@ -193,7 +194,7 @@ class InfinityNewTabApp extends HTMLElement {
             return;
         }
         if (hasOpenLayer()) return;
-        if (commandK || (event.key === '/' && !isTypingTarget(event.target))) {
+        if (commandK || (event.key === '/' && !event.metaKey && !event.ctrlKey && !event.altKey && !isTypingTarget(event.target))) {
             event.preventDefault();
             this.search?.focusField();
         }

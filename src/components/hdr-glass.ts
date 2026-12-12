@@ -112,7 +112,10 @@ export class HdrRimLayer {
     private initializing = false;
     private enabled = false;
     private drawFrame = 0;
+    private retryTimer = 0;
+    private lostCount = 0;
     private stopWatchingDisplay: (() => void) | null = null;
+    private stopWatchingDpr: (() => void) | null = null;
     private readonly classObserver = new MutationObserver(() => this.onDisplayChange());
     /** Uniform data for one frame, reused while the pointer moves instead of allocated per frame. */
     private readonly frameData = new Float32Array(FRAME_FLOATS);
@@ -124,14 +127,27 @@ export class HdrRimLayer {
         this.canvas.setAttribute('aria-hidden', 'true');
     }
 
-    /** Ready to draw: HDR screen, the setting on and a WebGPU device. */
+    /** Ready to draw: HDR screen, the setting on, transparency kept and a WebGPU device. */
     get active(): boolean {
-        return Boolean(this.device) && isHdrDisplay() && document.body.classList.contains('hdr-highlights');
+        return Boolean(this.device) && this.wantsHdr();
+    }
+
+    private wantsHdr(): boolean {
+        return isHdrDisplay()
+            && document.body.classList.contains('hdr-highlights')
+            && !document.body.classList.contains('reduce-transparency');
+    }
+
+    private setRendererState(state: string): void {
+        if (this.canvas.dataset.hdrRenderer === state) return;
+        this.canvas.dataset.hdrRenderer = state;
+        document.dispatchEvent(new Event('hdr-state'));
     }
 
     connect(): void {
         this.classObserver.observe(document.body, { attributeFilter: ['class'] });
         this.stopWatchingDisplay = onHdrDisplayChange(this.onDisplayChange);
+        this.watchDpr();
         window.addEventListener('resize', this.onResize);
         this.onDisplayChange();
     }
@@ -140,20 +156,36 @@ export class HdrRimLayer {
         this.classObserver.disconnect();
         this.stopWatchingDisplay?.();
         this.stopWatchingDisplay = null;
+        this.stopWatchingDpr?.();
+        this.stopWatchingDpr = null;
         window.removeEventListener('resize', this.onResize);
         this.enabled = false;
         this.release();
     }
 
+    private watchDpr(): void {
+        this.stopWatchingDpr?.();
+        const media = window.matchMedia(`(resolution: ${window.devicePixelRatio || 1}dppx)`);
+        const onChange = () => {
+            this.watchDpr();
+            this.onResize();
+        };
+        media.addEventListener('change', onChange, { once: true });
+        this.stopWatchingDpr = () => media.removeEventListener('change', onChange);
+    }
+
     private release(): void {
         cancelAnimationFrame(this.drawFrame);
         this.drawFrame = 0;
+        window.clearTimeout(this.retryTimer);
+        this.retryTimer = 0;
+        this.lostCount = 0;
         this.context?.unconfigure?.();
         this.device?.destroy?.();
         this.context = this.frameBuffer = this.rimBuffer = this.pipeline = this.bindGroup = null;
         this.rims = [];
         this.canvas.dataset.hdrCount = '0';
-        this.canvas.dataset.hdrRenderer = 'disabled';
+        this.setRendererState('disabled');
         this.device = null;
         this.canvas.classList.remove('is-visible');
     }
@@ -170,7 +202,7 @@ export class HdrRimLayer {
     }
 
     private readonly onDisplayChange = (): void => {
-        const enabled = isHdrDisplay() && document.body.classList.contains('hdr-highlights');
+        const enabled = this.wantsHdr();
         if (this.enabled === enabled) return;
         this.enabled = enabled;
         if (!enabled) return this.release();
@@ -190,7 +222,7 @@ export class HdrRimLayer {
     private async initialize(): Promise<void> {
         if (this.device || this.initializing || !this.enabled) return;
         if (!('gpu' in navigator)) {
-            this.canvas.dataset.hdrRenderer = 'unavailable';
+            this.setRendererState('unavailable');
             return;
         }
         this.initializing = true;
@@ -200,14 +232,14 @@ export class HdrRimLayer {
             const adapter = await gpu?.requestAdapter();
             if (!this.enabled) return;
             if (!adapter) {
-                this.canvas.dataset.hdrRenderer = 'unavailable';
+                this.setRendererState('unavailable');
                 return;
             }
             const device = pending = await adapter.requestDevice();
             if (!this.enabled) return;
             const context = this.canvas.getContext('webgpu') as any;
             if (!context) {
-                this.canvas.dataset.hdrRenderer = 'unavailable';
+                this.setRendererState('unavailable');
                 return;
             }
             context.configure({
@@ -243,18 +275,24 @@ export class HdrRimLayer {
             this.pipeline = pipeline;
             this.frameBuffer = frameBuffer;
             this.rimBuffer = rimBuffer;
-            this.canvas.dataset.hdrRenderer = 'webgpu';
+            this.lostCount = 0;
+            this.setRendererState('webgpu');
             void device.lost.then((info: { reason?: string }) => {
                 if (this.device !== device) return;
                 this.device = null;
-                this.canvas.dataset.hdrRenderer = 'lost';
+                this.context = this.frameBuffer = this.rimBuffer = this.pipeline = this.bindGroup = null;
+                this.setRendererState('lost');
                 this.syncVisibility();
-                // A GPU reset or driver update loses the device; only our own destroy() means stop.
-                if (info?.reason !== 'destroyed') void this.initialize();
+                // A GPU reset or driver update loses the device; back off and cap retries so a crash loop stops.
+                if (info?.reason !== 'destroyed' && this.enabled && this.lostCount < 3) {
+                    const delay = 500 * 2 ** this.lostCount++;
+                    window.clearTimeout(this.retryTimer);
+                    this.retryTimer = window.setTimeout(() => void this.initialize(), delay);
+                }
             });
             this.syncVisibility();
         } catch {
-            this.canvas.dataset.hdrRenderer = 'unavailable';
+            this.setRendererState('unavailable');
         } finally {
             pending?.destroy?.();
             this.initializing = false;

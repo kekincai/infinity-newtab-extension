@@ -8,6 +8,7 @@ const REMINDER_INTERVAL = 30 * 24 * 60 * 60 * 1000;
 /** Monthly reminder, shown only once there is something worth backing up. */
 export class BackupToast extends StoreElement {
     protected readonly observedChanges = ['lastBackupPrompt', 'nextBackupReminder', 'bookmarks', 'settings.layout'] as const;
+    private busy = false;
 
     protected render(): void {
         const due = Date.now() - appStore.state.lastBackupPrompt >= REMINDER_INTERVAL;
@@ -16,6 +17,7 @@ export class BackupToast extends StoreElement {
             this.replaceChildren();
             return;
         }
+        if (this.querySelector('.backup-toast')) return;
         this.innerHTML = `
             <div class="backup-toast glass-panel" role="status">
                 <span>该备份书签了，导出一份更安心</span>
@@ -30,11 +32,27 @@ export class BackupToast extends StoreElement {
     }
 
     private async finish(exportNow: boolean): Promise<void> {
+        if (this.busy) return;
+        this.busy = true;
+        const active = this.querySelector<HTMLButtonElement>(exportNow ? '.backup-now' : '.backup-later');
+        const buttons = [...this.querySelectorAll<HTMLButtonElement>('button')];
+        buttons.forEach((button) => button.setAttribute('aria-disabled', 'true'));
+        if (active) {
+            active.classList.add('is-busy');
+            active.setAttribute('aria-busy', 'true');
+        }
         try {
             if (exportNow) await backupService.createBackup();
             else await appStore.snoozeBackup();
         } catch (error) {
             notifyError(error, '备份失败');
+        } finally {
+            this.busy = false;
+            buttons.forEach((button) => button.removeAttribute('aria-disabled'));
+            if (active) {
+                active.classList.remove('is-busy');
+                active.removeAttribute('aria-busy');
+            }
         }
     }
 }

@@ -13,6 +13,8 @@ test.beforeEach(async ({ context }) => {
     });
 });
 
+const PIXEL_PNG = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=';
+
 const initialData = {
     bookmarks: [
         { id: 1, name: 'www.google.com', url: 'https://www.google.com/', icon: '', folder: '全部', order: 0 },
@@ -453,7 +455,7 @@ test('persists layout, theme and local wallpaper controls', async ({ page }) => 
     await page.locator('.upload-wallpaper input').setInputFiles({
         name: 'wallpaper.png',
         mimeType: 'image/png',
-        buffer: Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=', 'base64')
+        buffer: Buffer.from(PIXEL_PNG, 'base64')
     });
     await expect.poll(() => page.evaluate(() => window.__readMockLocal().wallpaper.type)).toBe('local');
     await expect(page.locator('.wallpaper-name')).toHaveText('本地图片');
@@ -472,8 +474,6 @@ test('persists layout, theme and local wallpaper controls', async ({ page }) => 
     expect(stored.appearance.reduceTransparency).toBe(true);
     expect(errors).toEqual([]);
 });
-
-const PIXEL_PNG = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=';
 
 /** A DataTransfer holding one file, as Photos hands over a dragged or copied picture. */
 function fileTransfer(page, { name, type, base64 }) {
@@ -589,7 +589,7 @@ test('keeps the previous wallpaper when IndexedDB storage fails', async ({ page 
     await page.locator('.upload-wallpaper input').setInputFiles({
         name: 'wallpaper.png',
         mimeType: 'image/png',
-        buffer: Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=', 'base64')
+        buffer: Buffer.from(PIXEL_PNG, 'base64')
     });
     await expect(page.locator('.toast.is-error')).toContainText('IndexedDB');
     const state = await page.evaluate(() => ({ sync: window.__readMockSync(), local: window.__readMockLocal() }));
@@ -704,6 +704,10 @@ test('keeps the backup reminder clear of the bookmarks and lets it be dismissed'
     const errors = await openExtension(page, { ...initialData, lastBackupPrompt: 0 });
     for (const [width, height] of [[1440, 1000], [900, 1000], [480, 720], [800, 330]]) {
         await page.setViewportSize({ width, height });
+        await expect.poll(async () => {
+            const box = await page.locator('.index').boundingBox();
+            return box ? box.y + box.height : Infinity;
+        }).toBeLessThanOrEqual(height);
         const toast = await page.locator('.backup-toast').boundingBox();
         const index = await page.locator('.index').boundingBox();
         const hero = await page.locator('.hero').boundingBox();
@@ -713,7 +717,6 @@ test('keeps the backup reminder clear of the bookmarks and lets it be dismissed'
         expect(overlaps(toast, index)).toBe(false);
         expect(overlaps(toast, hero)).toBe(false);
         expect(overlaps(toast, pause)).toBe(false);
-        expect(index.y + index.height).toBeLessThanOrEqual(height);
         expect(pause.y + pause.height).toBeLessThanOrEqual(height);
     }
     await page.locator('.backup-later').click();
@@ -1227,9 +1230,14 @@ test('defers GPU and filter creation while disabled, then enables both', async (
     expect(await page.evaluate(() => window.__gpuRequests)).toBe(0);
     await expect(page.locator('.glass-filters filter')).toHaveCount(0);
     await page.locator('input[data-toggle="hdrHighlights"]').check();
-    await expect.poll(() => page.evaluate(() => window.__gpuRequests)).toBe(1);
+    // Glass highlights stay deferred while reduced transparency disables glass surfaces.
+    await page.waitForTimeout(150);
+    expect(await page.evaluate(() => window.__gpuRequests)).toBe(0);
     await page.locator('input[data-toggle="reduceTransparency"]').uncheck();
+    await expect.poll(() => page.evaluate(() => window.__gpuRequests)).toBe(1);
     await expect.poll(() => page.locator('.glass-filters filter').count()).toBeGreaterThan(0);
+    await page.locator('input[data-toggle="reduceTransparency"]').check();
+    await expect(page.locator('.glass-filters filter')).toHaveCount(0);
     expect(errors).toEqual([]);
 });
 
@@ -1347,5 +1355,85 @@ test('discards late image decoding after switching back to the scene', async ({ 
     await expect.poll(() => page.evaluate(() => window.__decoded)).toBe(true);
     await expect(page.locator('.wallpaper-media .scene')).toBeVisible();
     await expect(page.locator('.wallpaper-media')).toHaveCSS('background-image', 'none');
+    expect(errors).toEqual([]);
+});
+
+test('keeps dotted bookmark names, solid hover in reduced transparency, media reset refresh and summoned search hiding', async ({ page }) => {
+    const seed = structuredClone(initialData);
+    seed.bookmarks.push({ id: 4, name: 'Next.js', url: 'https://github.com/vercel/next.js', icon: '', folder: '全部', order: 2 });
+    const errors = await openExtension(page, seed);
+
+    // B1: dotted names such as Next.js are preserved rather than replaced by the host brand.
+    await expect(page.locator('[data-bookmark-id="4"] .index-name')).toHaveText('Next.js');
+
+    // B10: Cmd+/ or Ctrl+/ does not hijack focus to the search box.
+    await page.keyboard.press(process.platform === 'darwin' ? 'Meta+/' : 'Control+/');
+    await expect(page.locator('.search-field input')).not.toBeFocused();
+
+    // B2: tinted + reduceTransparency keeps solid opaque hover background.
+    await openSettings(page, 'appearance');
+    await page.locator('[data-segment="glass"] [data-value="tinted"]').click();
+    await page.locator('input[data-toggle="reduceTransparency"]').check();
+    await page.keyboard.press('Escape');
+    const settingsBtn = page.locator('.settings-trigger');
+    await settingsBtn.hover();
+    await expect(settingsBtn).toHaveCSS('background-color', 'rgb(40, 40, 46)');
+
+    // I4: settings search matches visible text inside the wallpaper card as well as data-search keywords.
+    await openSettings(page, 'appearance');
+    await page.locator('.settings-search input').fill('Twilight Bay');
+    await expect(page.locator('.wallpaper-card')).toBeVisible();
+    await page.keyboard.press('Escape');
+
+    // B3: resetting while wallpaper is already gradient still clears stale local media usage and recover buttons.
+    await page.evaluate(async (encoded) => {
+        const db = await new Promise((resolve, reject) => {
+            const req = indexedDB.open('infinity-wallpaper', 1);
+            req.onupgradeneeded = () => {
+                if (!req.result.objectStoreNames.contains('wallpapers')) req.result.createObjectStore('wallpapers');
+            };
+            req.onsuccess = () => resolve(req.result);
+            req.onerror = () => reject(req.error);
+        });
+        const bytes = Uint8Array.from(atob(encoded), (ch) => ch.charCodeAt(0));
+        await new Promise((resolve, reject) => {
+            const tx = db.transaction('wallpapers', 'readwrite');
+            tx.objectStore('wallpapers').put(new Blob([bytes], { type: 'image/png' }), 'image');
+            tx.oncomplete = resolve;
+            tx.onerror = () => reject(tx.error);
+        });
+        db.close();
+    }, PIXEL_PNG);
+    await page.locator('#settings-tab-data').click();
+    await expect(page.locator('[data-recover="image"]')).toBeVisible();
+    await page.locator('.reset-data').click();
+    await page.getByRole('alertdialog').getByRole('button', { name: '清空' }).click();
+    await expect(page.locator('[data-recover="image"]')).toBeHidden();
+    await expect(page.locator('.media-usage')).toHaveText('无');
+
+    // B9: summoned search box hides cleanly after showSearch is toggled on and back off.
+    await page.locator('#settings-tab-widgets').click();
+    await page.locator('input[data-toggle="showSearch"]').uncheck();
+    await expect(page.locator('search-box')).toBeHidden();
+    await page.keyboard.press('Escape');
+    await page.keyboard.press(process.platform === 'darwin' ? 'Meta+K' : 'Control+K');
+    await page.locator('.search-field input').fill('draft');
+    await page.mouse.click(720, 500);
+    await openSettings(page, 'widgets');
+    await page.locator('input[data-toggle="showSearch"]').check();
+    await expect(page.locator('search-box')).toBeVisible();
+    await page.locator('input[data-toggle="showSearch"]').uncheck();
+    await expect(page.locator('search-box')).toBeHidden();
+    await page.keyboard.press('Escape');
+    await expect(page.locator('search-box')).toBeHidden();
+
+    // I3: keyboard context menu on a recent site restores focus after closing the dialog.
+    const recentLink = page.locator('[data-recent-index="0"]');
+    await recentLink.focus();
+    await recentLink.dispatchEvent('contextmenu', { bubbles: true, cancelable: true, clientX: 0, clientY: 0 });
+    await page.getByRole('menuitem', { name: '添加到书签' }).press('Enter');
+    await expect(page.getByRole('dialog', { name: '添加书签' })).toBeVisible();
+    await page.keyboard.press('Escape');
+    await expect(recentLink).toBeFocused();
     expect(errors).toEqual([]);
 });

@@ -184,9 +184,10 @@ export function dataUrlToBlob(dataUrl: unknown): Blob | null {
 /** Inline icons live in sync storage, so oversized data URLs are dropped instead of breaking the quota. */
 export const MAX_INLINE_ICON_LENGTH = 4096;
 
-export function sanitizeBookmarkIcon(value: unknown): string {
+function sanitizeBookmarkIcon(value: unknown): string {
     const icon = sanitizeRemoteUrl(value, true);
-    return icon.startsWith('data:') && icon.length > MAX_INLINE_ICON_LENGTH ? '' : icon;
+    if (icon.startsWith('data:')) return icon.length > MAX_INLINE_ICON_LENGTH ? '' : icon;
+    return icon.length > 2048 ? '' : icon;
 }
 
 /** `local-<time>` / `online-<time>` name the cached media, so a new picture always reloads. */

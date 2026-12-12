@@ -71,7 +71,10 @@ export function mediaKindOf(file: File): MediaKind | null {
 /** Files from the picker, a drop or the clipboard all take this path. */
 export async function useLocalWallpaper(file: File): Promise<void> {
     if (HEIC.test(file.type) || HEIC_EXTENSIONS.test(file.name)) {
-        throw new Error('Chrome 无法显示 HEIC 格式的照片。请在“照片”中选中它，按 ⌘C 复制后在这里粘贴，或用“文件 → 导出”存为 JPEG');
+        const isApple = /mac|iphone|ipad|ios/i.test(globalThis.navigator?.userAgentData?.platform ?? globalThis.navigator?.platform ?? '');
+        throw new Error(isApple
+            ? 'Chrome 无法显示 HEIC 格式的照片。请在“照片”中选中它，按 ⌘C 复制后在这里粘贴，或用“文件 → 导出”存为 JPEG'
+            : 'Chrome 无法显示 HEIC 格式的照片，请先转换为 JPEG 或 PNG 后再选择');
     }
     const kind = mediaKindOf(file);
     if (!kind) throw new Error('请选择图片或视频文件');
@@ -109,20 +112,20 @@ async function storeWallpaper(blob: Blob, kind: MediaKind, source: 'local' | 'on
 export function backdropOf(data: Uint8ClampedArray | null): string {
     if (!data) return DEFAULT_BACKDROP;
     const ring = 4;
-    const corners = Array.from({ length: 4 }, () => ({ l: 0, a: 0, b: 0, n: 0 }));
-    const all = { l: 0, a: 0, b: 0, n: 0 };
+    const corners = Array.from({ length: 4 }, () => ({ a: 0, b: 0, n: 0 }));
+    const all = { a: 0, b: 0, n: 0 };
     for (let y = 0; y < SAMPLE_SIZE; y += 1) {
         for (let x = 0; x < SAMPLE_SIZE; x += 1) {
             if (x >= ring && x < SAMPLE_SIZE - ring && y >= ring && y < SAMPLE_SIZE - ring) continue;
             const index = (y * SAMPLE_SIZE + x) * 4;
-            const [l, a, b] = oklab(data[index], data[index + 1], data[index + 2]);
+            const [a, b] = oklabAB(data[index], data[index + 1], data[index + 2]);
             const corner = corners[(y < SAMPLE_SIZE / 2 ? 0 : 2) + (x < SAMPLE_SIZE / 2 ? 0 : 1)];
-            for (const total of [corner, all]) {
-                total.l += l;
-                total.a += a;
-                total.b += b;
-                total.n += 1;
-            }
+            corner.a += a;
+            corner.b += b;
+            corner.n += 1;
+            all.a += a;
+            all.b += b;
+            all.n += 1;
         }
     }
     const [topLeft, topRight, bottomLeft, bottomRight] = corners.map((corner) => paleTint(corner, 0.9, 0.06));
@@ -147,8 +150,8 @@ export const SCENE_BACKDROP = [
 
 const DEFAULT_BACKDROP = 'linear-gradient(oklch(0.955 0.01 260), oklch(0.955 0.01 260))';
 
-/** An average OKLab colour made pale: fixed high lightness, chroma capped, hue kept. */
-function paleTint(total: { l: number; a: number; b: number; n: number }, lightness: number, maxChroma: number): string {
+/** An average OKLab chroma/hue made pale: fixed high lightness, chroma capped, hue kept. */
+function paleTint(total: { a: number; b: number; n: number }, lightness: number, maxChroma: number): string {
     if (!total.n) return `oklch(${lightness} 0 0)`;
     const a = total.a / total.n;
     const b = total.b / total.n;
@@ -157,8 +160,8 @@ function paleTint(total: { l: number; a: number; b: number; n: number }, lightne
     return `oklch(${lightness} ${chroma.toFixed(3)} ${hue.toFixed(1)})`;
 }
 
-/** sRGB bytes to OKLab (Björn Ottosson's definition). */
-function oklab(red: number, green: number, blue: number): [number, number, number] {
+/** sRGB bytes to OKLab a/b coordinates (Björn Ottosson's definition). */
+function oklabAB(red: number, green: number, blue: number): [number, number] {
     const linear = (value: number) => {
         const channel = value / 255;
         return channel <= 0.04045 ? channel / 12.92 : ((channel + 0.055) / 1.055) ** 2.4;
@@ -170,7 +173,6 @@ function oklab(red: number, green: number, blue: number): [number, number, numbe
     const m = Math.cbrt(0.2119034982 * r + 0.6806995451 * g + 0.1073969566 * b);
     const s = Math.cbrt(0.0883024619 * r + 0.2817188376 * g + 0.6299787005 * b);
     return [
-        0.2104542553 * l + 0.793617785 * m - 0.0040720468 * s,
         1.9779984951 * l - 2.428592205 * m + 0.4505937099 * s,
         0.0259040371 * l + 0.7827717662 * m - 0.808675766 * s
     ];

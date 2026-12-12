@@ -7,7 +7,7 @@ import { validateLocalMedia } from './wallpaper-service';
 const VERSION = '2.0';
 const PART = 3 * 1024 * 1024; // Multiples of three avoid padding between base64 chunks.
 
-export class BackupService {
+class BackupService {
     async prepare(value: unknown) {
         if (!isRecord(value) || !isRecord(value.data)) throw new Error('备份文件格式无效');
         if (value.version !== VERSION) throw new Error(`只支持 ${VERSION} 格式的备份（这个文件是 ${String(value.version ?? '未知')}）`);

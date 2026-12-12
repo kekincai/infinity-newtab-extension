@@ -10,7 +10,8 @@ type SiteStats = RecentSite & {
     pages: Map<string, Map<string, number>>;
     /** Per origin, folder-like paths seen only with a query (/photo/?album=1), a fallback way in. */
     folders: Map<string, Map<string, number>>;
-    rootTitle: string;
+    /** Per origin, highest-visited root page title, so redirects on another scheme/host do not win. */
+    rootTitles: Map<string, { title: string; visits: number }>;
     /** Distinct page titles, to find the site name they share (“图库 · 美图”, “相簿 · 美图” → 美图). */
     titles: Set<string>;
 };
@@ -48,7 +49,7 @@ export function rankSites(items: Array<Record<string, unknown>>): RecentSite[] {
                 origins: new Map<string, number>(),
                 pages: new Map<string, Map<string, number>>(),
                 folders: new Map<string, Map<string, number>>(),
-                rootTitle: '',
+                rootTitles: new Map<string, { title: string; visits: number }>(),
                 titles: new Set<string>()
             };
             stats.count += visits;
@@ -59,7 +60,10 @@ export function rankSites(items: Array<Record<string, unknown>>): RecentSite[] {
             else if (url.pathname.endsWith('/')) add(nested(stats.folders, url.origin), url.pathname, visits);
             const title = typeof item.title === 'string' ? item.title.trim() : '';
             if (title) stats.titles.add(title);
-            if (url.pathname === '/' && !url.search && title && !stats.rootTitle) stats.rootTitle = title;
+            if (url.pathname === '/' && !url.search && title) {
+                const current = stats.rootTitles.get(url.origin);
+                if (!current || visits > current.visits) stats.rootTitles.set(url.origin, { title, visits });
+            }
             sites.set(host, stats);
         } catch {
             // Ignore invalid and browser-internal URLs.
@@ -68,9 +72,10 @@ export function rankSites(items: Array<Record<string, unknown>>): RecentSite[] {
     return [...sites.values()]
         .sort((left, right) => right.count - left.count || right.lastVisit - left.lastVisit)
         .slice(0, 20)
-        .map(({ origins, pages, folders, rootTitle, titles, hostname, port, ...site }) => {
+        .map(({ origins, pages, folders, rootTitles, titles, hostname, port, ...site }) => {
             // The path is taken from the same origin it is opened on, so the two always belong together.
             const origin = top(origins);
+            const rootTitle = rootTitles.get(origin)?.title ?? [...rootTitles.values()].sort((left, right) => right.visits - left.visits)[0]?.title ?? '';
             return {
                 ...site,
                 url: `${origin}${entryPath(pages.get(origin) ?? folders.get(origin) ?? new Map())}`,
@@ -154,6 +159,10 @@ let recentSites: Promise<RecentSite[]> | null = null;
 
 export const historyChanges = new EventTarget();
 let watching = false;
+
+export function clearHistoryCache(): void {
+    recentSites = null;
+}
 
 export function invalidateHistory(): void {
     recentSites = null;

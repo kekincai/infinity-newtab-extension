@@ -39,8 +39,9 @@
   }
   function sanitizeRemoteUrl(value, allowImageData = false) {
     if (typeof value !== "string") return "";
-    if (allowImageData && value.startsWith("data:image/")) return value;
-    const url = URL.parse(value);
+    const text = value.trim();
+    if (allowImageData && text.startsWith("data:image/")) return text;
+    const url = URL.parse(text);
     return url?.protocol === "https:" ? url.href : "";
   }
   function cleanText(value, maxLength) {
@@ -74,7 +75,19 @@
     return parts[parts.length - suffixLength(parts) - 1] ?? host;
   }
   function isAddressLike(value) {
-    return /^(https?:\/\/)?[\w-]+(\.[\w-]+)+(:\d+)?(\/\S*)?$/i.test(value.trim());
+    const text = value.trim();
+    if (!text || /\s/.test(text)) return false;
+    if (/^https?:\/\//i.test(text)) return Boolean(URL.parse(text));
+    if (/^www\./i.test(text)) return /^www\.[\w-]+(\.[\w-]+)+(:\d+)?(\/\S*)?$/i.test(text);
+    const parsed = URL.parse(`https://${text}`);
+    if (!parsed || parsed.username || parsed.password) return false;
+    const host = parsed.hostname;
+    if (LOCAL_HOST.test(host)) return true;
+    if (!host.includes(".")) return false;
+    const tld = host.slice(host.lastIndexOf(".") + 1).toLowerCase();
+    if (!COMMON_TLDS.has(tld) && !tld.startsWith("xn--")) return false;
+    if (!parsed.port && !text.includes("/") && text !== text.toLowerCase()) return false;
+    return true;
   }
   function truncate(value, maxLength) {
     const text = String(value ?? "");
@@ -110,7 +123,7 @@
   function compareBookmarks(left, right) {
     return left.order - right.order || String(left.id).localeCompare(String(right.id));
   }
-  var DEFAULT_ICON, BOOKMARK_PROTOCOLS, LOCAL_HOST, ROOT_FOLDER, TWO_LEVEL_SUFFIXES, HOST_NAMES, BRAND_NAMES;
+  var DEFAULT_ICON, BOOKMARK_PROTOCOLS, LOCAL_HOST, ROOT_FOLDER, TWO_LEVEL_SUFFIXES, HOST_NAMES, BRAND_NAMES, COMMON_TLDS;
   var init_utils = __esm({
     "src/core/utils.ts"() {
       "use strict";
@@ -175,6 +188,77 @@
         youtube: "YouTube",
         zhihu: "\u77E5\u4E4E"
       };
+      COMMON_TLDS = /* @__PURE__ */ new Set([
+        "com",
+        "org",
+        "net",
+        "edu",
+        "gov",
+        "mil",
+        "int",
+        "io",
+        "co",
+        "ai",
+        "app",
+        "dev",
+        "me",
+        "cc",
+        "tv",
+        "gg",
+        "cn",
+        "hk",
+        "tw",
+        "jp",
+        "kr",
+        "uk",
+        "de",
+        "fr",
+        "au",
+        "ca",
+        "in",
+        "sg",
+        "br",
+        "nz",
+        "ru",
+        "nl",
+        "eu",
+        "us",
+        "ch",
+        "se",
+        "no",
+        "es",
+        "it",
+        "pl",
+        "be",
+        "at",
+        "info",
+        "biz",
+        "xyz",
+        "top",
+        "site",
+        "online",
+        "tech",
+        "page",
+        "run",
+        "moe",
+        "ac",
+        "so",
+        "sh",
+        "to",
+        "fm",
+        "ly",
+        "im",
+        "is",
+        "la",
+        "pro",
+        "cloud",
+        "space",
+        "local",
+        "localhost",
+        "test",
+        "example",
+        "internal"
+      ]);
     }
   });
 
@@ -300,7 +384,8 @@
   }
   function sanitizeBookmarkIcon(value) {
     const icon2 = sanitizeRemoteUrl(value, true);
-    return icon2.startsWith("data:") && icon2.length > MAX_INLINE_ICON_LENGTH ? "" : icon2;
+    if (icon2.startsWith("data:")) return icon2.length > MAX_INLINE_ICON_LENGTH ? "" : icon2;
+    return icon2.length > 2048 ? "" : icon2;
   }
   function sanitizeWallpaperValue(value) {
     return typeof value === "string" && /^(local|online)-\d+$/.test(value) ? value : "";
@@ -705,9 +790,14 @@
     const url = normalizeUrl(input.url);
     if (!url) throw new Error("\u8BF7\u8F93\u5165\u6709\u6548\u7684\u7F51\u5740");
     if (url.length > 2048) throw new Error("\u7F51\u5740\u8FC7\u957F\uFF0C\u65E0\u6CD5\u540C\u6B65\u4FDD\u5B58");
-    const icon2 = sanitizeRemoteUrl(input.icon, true);
+    const rawIcon = typeof input.icon === "string" ? input.icon.trim() : "";
+    const icon2 = sanitizeRemoteUrl(rawIcon, true);
+    if (rawIcon && !icon2) throw new Error("\u56FE\u6807\u7F51\u5740\u5FC5\u987B\u4EE5 https:// \u6216 data:image/ \u5F00\u5934");
     if (icon2.startsWith("data:") && icon2.length > MAX_INLINE_ICON_LENGTH) {
       throw new Error("\u5185\u5D4C\u56FE\u6807\u8FC7\u5927\uFF0C\u8BF7\u6539\u7528\u56FE\u6807\u7F51\u5740");
+    }
+    if (icon2.startsWith("https:") && icon2.length > 2048) {
+      throw new Error("\u56FE\u6807\u7F51\u5740\u8FC7\u957F\uFF0C\u65E0\u6CD5\u540C\u6B65\u4FDD\u5B58");
     }
     const folder = requireFolder(state.folders, input.folder);
     return {
@@ -723,6 +813,9 @@
     bookmarks.filter((bookmark) => bookmark.folder === folder).sort(compareBookmarks).forEach((bookmark, index) => {
       bookmark.order = index;
     });
+  }
+  function bumpWallpaperVersion(value) {
+    return value.replace(/\d+$/, (digits) => String(Number(digits) + 1));
   }
   var ALL_CHANGES, hasStoredMedia, missingFolder, checkName, AppStore, RECENT_SEARCH_BUDGET, RECENT_SEARCH_LIMIT, appStore;
   var init_store = __esm({
@@ -939,7 +1032,14 @@
               importCommit: id
             });
             if (media) {
-              await changeMedia(wallpaper ?? this.state.settings.wallpaper, next.settings.wallpaper, media, "import", save);
+              const previous = wallpaper ?? this.state.settings.wallpaper;
+              if (state.settings.wallpaper.value && state.settings.wallpaper.value === previous.value) {
+                state.settings = {
+                  ...state.settings,
+                  wallpaper: { ...state.settings.wallpaper, value: bumpWallpaperVersion(state.settings.wallpaper.value) }
+                };
+              }
+              await changeMedia(previous, state.settings.wallpaper, media, "import", save);
             } else {
               state.settings = { ...state.settings, wallpaper: wallpaper ?? this.state.settings.wallpaper };
               await save(crypto.randomUUID());
@@ -966,7 +1066,7 @@
           return exclusive(async ({ wallpaper }) => {
             const previous = wallpaper ?? this.state.settings.wallpaper;
             const next = sanitizeSettings({ wallpaper: { ...previous, ...patch } }).wallpaper;
-            if (next.value && next.value === previous.value) next.value = next.value.replace(/\d+$/, (n) => String(Number(n) + 1));
+            if (next.value && next.value === previous.value) next.value = bumpWallpaperVersion(next.value);
             await changeMedia(previous, next, media, "wallpaper");
             this.publishWallpaper(next);
           });
@@ -1041,13 +1141,15 @@
           this.reloadSync ||= area === "sync";
           if (this.reloadQueued) return;
           this.reloadQueued = true;
+          let started = false;
           void exclusive(async ({ wallpaper }) => {
+            started = true;
             const full = this.reloadSync;
             this.reloadSync = this.reloadQueued = false;
             if (full) await this.publish(this.read(await storageGet(null), wallpaper));
-            else this.publishWallpaper(sanitizeSettings({ wallpaper }).wallpaper);
+            else this.publishWallpaper(sanitizeSettings({ wallpaper: wallpaper ?? this.state.settings.wallpaper }).wallpaper);
           }).catch((error) => {
-            this.reloadQueued = false;
+            if (!started) this.reloadQueued = false;
             this.report(error);
           });
         };
@@ -1214,7 +1316,8 @@
   }
   async function useLocalWallpaper(file) {
     if (HEIC.test(file.type) || HEIC_EXTENSIONS.test(file.name)) {
-      throw new Error("Chrome \u65E0\u6CD5\u663E\u793A HEIC \u683C\u5F0F\u7684\u7167\u7247\u3002\u8BF7\u5728\u201C\u7167\u7247\u201D\u4E2D\u9009\u4E2D\u5B83\uFF0C\u6309 \u2318C \u590D\u5236\u540E\u5728\u8FD9\u91CC\u7C98\u8D34\uFF0C\u6216\u7528\u201C\u6587\u4EF6 \u2192 \u5BFC\u51FA\u201D\u5B58\u4E3A JPEG");
+      const isApple = /mac|iphone|ipad|ios/i.test(globalThis.navigator?.userAgentData?.platform ?? globalThis.navigator?.platform ?? "");
+      throw new Error(isApple ? "Chrome \u65E0\u6CD5\u663E\u793A HEIC \u683C\u5F0F\u7684\u7167\u7247\u3002\u8BF7\u5728\u201C\u7167\u7247\u201D\u4E2D\u9009\u4E2D\u5B83\uFF0C\u6309 \u2318C \u590D\u5236\u540E\u5728\u8FD9\u91CC\u7C98\u8D34\uFF0C\u6216\u7528\u201C\u6587\u4EF6 \u2192 \u5BFC\u51FA\u201D\u5B58\u4E3A JPEG" : "Chrome \u65E0\u6CD5\u663E\u793A HEIC \u683C\u5F0F\u7684\u7167\u7247\uFF0C\u8BF7\u5148\u8F6C\u6362\u4E3A JPEG \u6216 PNG \u540E\u518D\u9009\u62E9");
     }
     const kind = mediaKindOf(file);
     if (!kind) throw new Error("\u8BF7\u9009\u62E9\u56FE\u7247\u6216\u89C6\u9891\u6587\u4EF6");
@@ -1241,20 +1344,20 @@
   function backdropOf(data) {
     if (!data) return DEFAULT_BACKDROP;
     const ring = 4;
-    const corners = Array.from({ length: 4 }, () => ({ l: 0, a: 0, b: 0, n: 0 }));
-    const all = { l: 0, a: 0, b: 0, n: 0 };
+    const corners = Array.from({ length: 4 }, () => ({ a: 0, b: 0, n: 0 }));
+    const all = { a: 0, b: 0, n: 0 };
     for (let y = 0; y < SAMPLE_SIZE; y += 1) {
       for (let x = 0; x < SAMPLE_SIZE; x += 1) {
         if (x >= ring && x < SAMPLE_SIZE - ring && y >= ring && y < SAMPLE_SIZE - ring) continue;
         const index = (y * SAMPLE_SIZE + x) * 4;
-        const [l, a, b] = oklab(data[index], data[index + 1], data[index + 2]);
+        const [a, b] = oklabAB(data[index], data[index + 1], data[index + 2]);
         const corner = corners[(y < SAMPLE_SIZE / 2 ? 0 : 2) + (x < SAMPLE_SIZE / 2 ? 0 : 1)];
-        for (const total of [corner, all]) {
-          total.l += l;
-          total.a += a;
-          total.b += b;
-          total.n += 1;
-        }
+        corner.a += a;
+        corner.b += b;
+        corner.n += 1;
+        all.a += a;
+        all.b += b;
+        all.n += 1;
       }
     }
     const [topLeft, topRight, bottomLeft, bottomRight] = corners.map((corner) => paleTint(corner, 0.9, 0.06));
@@ -1275,7 +1378,7 @@
     const hue = (Math.atan2(b, a) * 180 / Math.PI + 360) % 360;
     return `oklch(${lightness} ${chroma.toFixed(3)} ${hue.toFixed(1)})`;
   }
-  function oklab(red, green, blue) {
+  function oklabAB(red, green, blue) {
     const linear = (value) => {
       const channel = value / 255;
       return channel <= 0.04045 ? channel / 12.92 : ((channel + 0.055) / 1.055) ** 2.4;
@@ -1287,7 +1390,6 @@
     const m = Math.cbrt(0.2119034982 * r + 0.6806995451 * g + 0.1073969566 * b);
     const s = Math.cbrt(0.0883024619 * r + 0.2817188376 * g + 0.6299787005 * b);
     return [
-      0.2104542553 * l + 0.793617785 * m - 0.0040720468 * s,
       1.9779984951 * l - 2.428592205 * m + 0.4505937099 * s,
       0.0259040371 * l + 0.7827717662 * m - 0.808675766 * s
     ];
@@ -1573,6 +1675,13 @@
       region.setAttribute("aria-label", "\u901A\u77E5");
       document.body.append(region);
     }
+    if (!watchingDialogs) {
+      watchingDialogs = true;
+      document.addEventListener("close", () => {
+        const toastRegion = document.querySelector(".toast-region");
+        if (toastRegion) toastRegion.dataset.raised = "";
+      }, { capture: true });
+    }
     const toast = document.createElement("div");
     toast.className = `toast glass-panel app-notice is-${kind}`;
     toast.textContent = message;
@@ -1590,11 +1699,12 @@
     }, timeout);
   }
   function raise(region) {
+    const dialogs = [...document.querySelectorAll("dialog:modal")];
     if (!region.matches(":popover-open")) {
       region.showPopover();
+      region.dataset.raised = dialogs.length ? "true" : "";
       return;
     }
-    const dialogs = [...document.querySelectorAll("dialog:modal")];
     if (dialogs.some((dialog) => region.compareDocumentPosition(dialog) & Node.DOCUMENT_POSITION_FOLLOWING || !region.dataset.raised)) {
       region.hidePopover();
       region.showPopover();
@@ -1657,6 +1767,7 @@
     });
   }
   function menuMarkup(items) {
+    const id = ++menuCount;
     let html = "";
     let inGroup = false;
     const endGroup = () => {
@@ -1669,7 +1780,7 @@
         html += "<hr>";
       } else if ("heading" in item) {
         endGroup();
-        html += `<div role="group" aria-labelledby="menu-heading-${index}"><span class="menu-heading" id="menu-heading-${index}" role="presentation">${escapeHtml(item.heading)}</span>`;
+        html += `<div role="group" aria-labelledby="menu-heading-${id}-${index}"><span class="menu-heading" id="menu-heading-${id}-${index}" role="presentation">${escapeHtml(item.heading)}</span>`;
         inGroup = true;
       } else {
         html += `<button type="button" role="menuitem" data-index="${index}" class="${item.danger ? "danger" : ""}">${item.icon ? `<i aria-hidden="true">${item.icon}</i>` : "<i></i>"}<span>${escapeHtml(item.label)}</span></button>`;
@@ -1681,11 +1792,12 @@
   function place(menu, at) {
     const anchor = at instanceof HTMLElement ? at.getBoundingClientRect() : null;
     const point = anchor ? { x: anchor.left, y: anchor.bottom + 6 } : at;
-    const { width, height } = menu.getBoundingClientRect();
+    const width = menu.offsetWidth;
+    const height = menu.offsetHeight;
     const flipsLeft = point.x > innerWidth - width - 8;
     const flipsUp = point.y + height > innerHeight - 8;
     menu.style.left = `${Math.max(8, Math.min(point.x, innerWidth - width - 8))}px`;
-    menu.style.top = `${flipsUp ? Math.max(8, point.y - height - (anchor ? anchor.height + 12 : 0)) : point.y}px`;
+    menu.style.top = `${flipsUp ? Math.max(8, point.y - height - (anchor ? anchor.height + 12 : 0)) : Math.max(8, point.y)}px`;
     menu.style.transformOrigin = `${flipsLeft ? "right" : "left"} ${flipsUp ? "bottom" : "top"}`;
   }
   function afterMotion(element, run) {
@@ -1698,13 +1810,15 @@
       void Promise.all(running.map((animation) => animation.finished.catch(() => void 0))).then(run);
     });
   }
-  var OPEN_OVERLAY, modalCount;
+  var OPEN_OVERLAY, modalCount, menuCount, watchingDialogs;
   var init_ui_layer = __esm({
     "src/components/ui-layer.ts"() {
       "use strict";
       init_utils();
       OPEN_OVERLAY = "dialog:modal, .context-menu:popover-open";
       modalCount = 0;
+      menuCount = 0;
+      watchingDialogs = false;
     }
   });
 
@@ -1720,6 +1834,7 @@
       REMINDER_INTERVAL = 30 * 24 * 60 * 60 * 1e3;
       BackupToast = class extends StoreElement {
         observedChanges = ["lastBackupPrompt", "nextBackupReminder", "bookmarks", "settings.layout"];
+        busy = false;
         render() {
           const due = Date.now() - appStore.state.lastBackupPrompt >= REMINDER_INTERVAL;
           this.hidden = !due || Date.now() < (appStore.state.nextBackupReminder ?? 0) || !appStore.state.bookmarks.length || !appStore.state.settings.layout.backupReminder;
@@ -1727,6 +1842,7 @@
             this.replaceChildren();
             return;
           }
+          if (this.querySelector(".backup-toast")) return;
           this.innerHTML = `
             <div class="backup-toast glass-panel" role="status">
                 <span>\u8BE5\u5907\u4EFD\u4E66\u7B7E\u4E86\uFF0C\u5BFC\u51FA\u4E00\u4EFD\u66F4\u5B89\u5FC3</span>
@@ -1740,11 +1856,27 @@
           this.querySelector(".backup-later")?.addEventListener("click", () => void this.finish(false));
         }
         async finish(exportNow) {
+          if (this.busy) return;
+          this.busy = true;
+          const active = this.querySelector(exportNow ? ".backup-now" : ".backup-later");
+          const buttons = [...this.querySelectorAll("button")];
+          buttons.forEach((button) => button.setAttribute("aria-disabled", "true"));
+          if (active) {
+            active.classList.add("is-busy");
+            active.setAttribute("aria-busy", "true");
+          }
           try {
             if (exportNow) await backupService.createBackup();
             else await appStore.snoozeBackup();
           } catch (error) {
             notifyError(error, "\u5907\u4EFD\u5931\u8D25");
+          } finally {
+            this.busy = false;
+            buttons.forEach((button) => button.removeAttribute("aria-disabled"));
+            if (active) {
+              active.classList.remove("is-busy");
+              active.removeAttribute("aria-busy");
+            }
           }
         }
       };
@@ -1895,7 +2027,7 @@
   async function deleteFolder(folder) {
     const count = bookmarksIn(folder).length;
     const confirmed = await confirmAction({
-      title: `\u5220\u9664\u6587\u4EF6\u5939\u201C${folder}\u201D\uFF1F`,
+      title: `\u5220\u9664\u6587\u4EF6\u5939\u201C${folderLabel(folder)}\u201D\uFF1F`,
       body: count ? `\u5176\u4E2D\u7684 ${count} \u4E2A\u4E66\u7B7E\u4F1A\u79FB\u5230\u201C${folderLabel(ROOT_FOLDER)}\u201D\uFF0C\u4E0D\u4F1A\u88AB\u5220\u9664\u3002` : "\u8FD9\u4E2A\u6587\u4EF6\u5939\u662F\u7A7A\u7684\u3002",
       confirmText: "\u5220\u9664",
       danger: true
@@ -1925,11 +2057,22 @@
         editing;
         connectedCallback() {
           document.addEventListener("open-bookmark-dialog", this.onOpen);
+          appStore.addEventListener("change", this.onStoreChange);
         }
         disconnectedCallback() {
           document.removeEventListener("open-bookmark-dialog", this.onOpen);
+          appStore.removeEventListener("change", this.onStoreChange);
           this.close();
         }
+        onStoreChange = (event) => {
+          const changes = event.detail?.changes;
+          if (changes && !changes.includes("folders")) return;
+          const select = this.querySelector('dialog[open] select[name="folder"]');
+          if (!select) return;
+          const current = select.value;
+          const selected = appStore.state.folders.includes(current) ? current : ROOT_FOLDER;
+          select.innerHTML = appStore.state.folders.map((item) => `<option value="${escapeHtml(item)}" ${item === selected ? "selected" : ""}>${escapeHtml(folderLabel(item))}</option>`).join("");
+        };
         onOpen = (event) => {
           this.open(event.detail);
         };
@@ -1987,13 +2130,21 @@
             preview.src = DEFAULT_ICON;
           });
           updatePreview();
-          urlInput.addEventListener("input", () => {
+          const clearError = () => {
             error.hidden = true;
             urlInput.removeAttribute("aria-invalid");
             urlInput.removeAttribute("aria-describedby");
+          };
+          urlInput.addEventListener("input", () => {
+            clearError();
             updatePreview();
           });
-          iconInput.addEventListener("change", updatePreview);
+          iconInput.addEventListener("input", () => {
+            clearError();
+            updatePreview();
+          });
+          form.querySelector('input[name="name"]')?.addEventListener("input", clearError);
+          form.querySelector('select[name="folder"]')?.addEventListener("change", clearError);
           form.querySelector(".cancel-dialog")?.addEventListener("click", () => this.close());
           dialog.addEventListener("close", () => {
             if (this.querySelector("dialog") !== dialog) return;
@@ -2070,7 +2221,7 @@
           origins: /* @__PURE__ */ new Map(),
           pages: /* @__PURE__ */ new Map(),
           folders: /* @__PURE__ */ new Map(),
-          rootTitle: "",
+          rootTitles: /* @__PURE__ */ new Map(),
           titles: /* @__PURE__ */ new Set()
         };
         stats.count += visits;
@@ -2080,13 +2231,17 @@
         else if (url.pathname.endsWith("/")) add(nested(stats.folders, url.origin), url.pathname, visits);
         const title = typeof item.title === "string" ? item.title.trim() : "";
         if (title) stats.titles.add(title);
-        if (url.pathname === "/" && !url.search && title && !stats.rootTitle) stats.rootTitle = title;
+        if (url.pathname === "/" && !url.search && title) {
+          const current = stats.rootTitles.get(url.origin);
+          if (!current || visits > current.visits) stats.rootTitles.set(url.origin, { title, visits });
+        }
         sites.set(host, stats);
       } catch {
       }
     });
-    return [...sites.values()].sort((left, right) => right.count - left.count || right.lastVisit - left.lastVisit).slice(0, 20).map(({ origins, pages, folders, rootTitle, titles, hostname, port, ...site }) => {
+    return [...sites.values()].sort((left, right) => right.count - left.count || right.lastVisit - left.lastVisit).slice(0, 20).map(({ origins, pages, folders, rootTitles, titles, hostname, port, ...site }) => {
       const origin = top(origins);
+      const rootTitle = rootTitles.get(origin)?.title ?? [...rootTitles.values()].sort((left, right) => right.visits - left.visits)[0]?.title ?? "";
       return {
         ...site,
         url: `${origin}${entryPath(pages.get(origin) ?? folders.get(origin) ?? /* @__PURE__ */ new Map())}`,
@@ -2142,6 +2297,9 @@
   }
   function readable(name) {
     return Boolean(name) && name.length <= 18 && !isAddressLike(name);
+  }
+  function clearHistoryCache() {
+    recentSites = null;
   }
   function invalidateHistory() {
     recentSites = null;
@@ -2271,18 +2429,18 @@
         fittedSize = "";
         recent = { sites: [], state: "idle", error: "" };
         connectedCallback() {
-          this.addEventListener("click", this.onClick);
-          this.addEventListener("contextmenu", this.onContextMenu);
-          this.addEventListener("dragstart", this.onDragStart);
-          this.addEventListener("dragover", this.onDragOver);
-          this.addEventListener("dragleave", this.onDragLeave);
-          this.addEventListener("drop", this.onDrop);
-          this.addEventListener("dragend", this.onDragEnd);
-          this.addEventListener("wheel", this.onWheel, { passive: false });
-          this.addEventListener("focusin", this.onFocusIn);
-          this.addEventListener("focusout", this.onFocusOut);
           this.listeners = new AbortController();
           const { signal } = this.listeners;
+          this.addEventListener("click", this.onClick, { signal });
+          this.addEventListener("contextmenu", this.onContextMenu, { signal });
+          this.addEventListener("dragstart", this.onDragStart, { signal });
+          this.addEventListener("dragover", this.onDragOver, { signal });
+          this.addEventListener("dragleave", this.onDragLeave, { signal });
+          this.addEventListener("drop", this.onDrop, { signal });
+          this.addEventListener("dragend", this.onDragEnd, { signal });
+          this.addEventListener("wheel", this.onWheel, { passive: false, signal });
+          this.addEventListener("focusin", this.onFocusIn, { signal });
+          this.addEventListener("focusout", this.onFocusOut, { signal });
           window.addEventListener("resize", this.refit, { signal });
           historyChanges.addEventListener("clear", this.clearRecent, { signal });
           for (const element of document.querySelectorAll(".hero, backup-toast")) this.resizeObserver.observe(element);
@@ -2407,7 +2565,7 @@
         recentTemplate() {
           const { sites, state } = this.recent;
           const items = state === "ready" ? sites.slice(0, RECENT_LIMIT).map((site, index) => `
-                <li><a class="index-link" href="${escapeHtml(site.url)}" ${this.target()} rel="noopener noreferrer" data-recent-index="${index}" title="${escapeHtml(site.host)}">
+                <li><a class="index-link" href="${escapeHtml(site.url)}" ${this.target()} rel="noopener noreferrer" data-recent-index="${index}" data-focus-key="recent:${index}" title="${escapeHtml(site.host)}">
                     ${siteIcon({ url: site.url, name: site.title }, "index-icon", ICON_SIZE)}<span class="index-name">${escapeHtml(site.title)}</span>
                 </a></li>`).join("") : "";
           const note = state === "error" ? escapeHtml(this.recent.error) : state === "ready" && !items ? "\u6CA1\u6709\u8FD1\u671F\u8BB0\u5F55" : state === "ready" ? "" : "\u6B63\u5728\u6574\u7406\u2026";
@@ -2428,24 +2586,26 @@
           const reserve = toast && !toast.hidden && getComputedStyle(toast).position !== "fixed" ? toast.offsetHeight + parseFloat(style.rowGap) : 0;
           return innerHeight - hero.offsetTop - hero.offsetHeight - parseFloat(style.paddingBottom) - parseFloat(style.rowGap) - reserve - ROW_HEIGHT;
         }
-        sizeKey() {
-          return `${this.getBoundingClientRect().width}x${window.innerHeight}:${this.availableHeight()}`;
+        sizeKey(available) {
+          return `${this.getBoundingClientRect().width}x${window.innerHeight}:${available}`;
         }
         /** A window resize and the resize observer both land here; only a real size change refits. */
         refit = () => {
-          if (this.sizeKey() !== this.fittedSize) this.fit();
+          const available = this.availableHeight();
+          const key = this.sizeKey(available);
+          if (key !== this.fittedSize) this.fit(available, key);
         };
         /**
          * The fewest rows (from MIN_ROWS, up to a share of the window) at which every
          * column fits the width; past that the index scrolls sideways. More rows only
          * ever narrow the index, so a binary search needs a few layouts, not one per row.
          */
-        fit() {
+        fit(available = this.availableHeight(), key = this.sizeKey(available)) {
           const index = this.querySelector(".index");
           if (!index) return;
-          this.fittedSize = this.sizeKey();
+          this.fittedSize = key;
           const longest = Math.max(MIN_ROWS, ...[...index.querySelectorAll(".index-list")].map((list) => list.childElementCount));
-          const maxRows = Math.min(longest, Math.max(1, Math.floor(Math.min(this.availableHeight(), innerHeight * MAX_HEIGHT_SHARE) / ROW_HEIGHT)));
+          const maxRows = Math.min(longest, Math.max(1, Math.floor(Math.min(available, innerHeight * MAX_HEIGHT_SHARE) / ROW_HEIGHT)));
           const fits = (rows) => {
             index.style.setProperty("--rows", String(rows));
             return index.scrollWidth <= index.clientWidth + 1;
@@ -2546,7 +2706,7 @@
         };
         onDrop = (event) => {
           const target = this.dropTarget(event);
-          const id = event.dataTransfer?.getData(BOOKMARK_TYPE) || this.draggingId;
+          const id = this.draggingId;
           this.clearDropTargets();
           if (!target || id === null) return;
           event.preventDefault();
@@ -2642,20 +2802,33 @@
         }
         /** Background tabs and sleep delay timers, so a tab coming back corrects the time at once. */
         onVisibility = () => {
-          if (document.visibilityState !== "visible") return;
+          if (document.visibilityState !== "visible") {
+            window.clearTimeout(this.clockTimer);
+            this.clockTimer = 0;
+            return;
+          }
+          if (this.hidden) return;
           this.updateClock();
           this.scheduleTick();
         };
         render() {
           this.hidden = !appStore.state.settings.layout.showClock;
+          if (this.hidden) {
+            window.clearTimeout(this.clockTimer);
+            this.clockTimer = 0;
+            return;
+          }
           if (!this.querySelector(".hero-time")) {
             this.innerHTML = '<p class="hero-date" id="date"></p><time class="hero-time" id="time">--:--</time>';
           }
           this.updateClock();
+          this.scheduleTick();
         }
         /** Wakes up on the minute boundary instead of polling every second. */
         scheduleTick() {
           window.clearTimeout(this.clockTimer);
+          this.clockTimer = 0;
+          if (this.hidden || document.visibilityState !== "visible") return;
           const now = /* @__PURE__ */ new Date();
           const delay = 6e4 - (now.getSeconds() * 1e3 + now.getMilliseconds()) + 20;
           this.clockTimer = window.setTimeout(() => {
@@ -2783,18 +2956,30 @@ fn fragmentMain(@builtin(position) position: vec4f) -> @location(0) vec4f {
         initializing = false;
         enabled = false;
         drawFrame = 0;
+        retryTimer = 0;
+        lostCount = 0;
         stopWatchingDisplay = null;
+        stopWatchingDpr = null;
         classObserver = new MutationObserver(() => this.onDisplayChange());
         /** Uniform data for one frame, reused while the pointer moves instead of allocated per frame. */
         frameData = new Float32Array(FRAME_FLOATS);
         rimData = new Float32Array(MAX_RIMS * RIM_FLOATS);
-        /** Ready to draw: HDR screen, the setting on and a WebGPU device. */
+        /** Ready to draw: HDR screen, the setting on, transparency kept and a WebGPU device. */
         get active() {
-          return Boolean(this.device) && isHdrDisplay() && document.body.classList.contains("hdr-highlights");
+          return Boolean(this.device) && this.wantsHdr();
+        }
+        wantsHdr() {
+          return isHdrDisplay() && document.body.classList.contains("hdr-highlights") && !document.body.classList.contains("reduce-transparency");
+        }
+        setRendererState(state) {
+          if (this.canvas.dataset.hdrRenderer === state) return;
+          this.canvas.dataset.hdrRenderer = state;
+          document.dispatchEvent(new Event("hdr-state"));
         }
         connect() {
           this.classObserver.observe(document.body, { attributeFilter: ["class"] });
           this.stopWatchingDisplay = onHdrDisplayChange(this.onDisplayChange);
+          this.watchDpr();
           window.addEventListener("resize", this.onResize);
           this.onDisplayChange();
         }
@@ -2802,19 +2987,34 @@ fn fragmentMain(@builtin(position) position: vec4f) -> @location(0) vec4f {
           this.classObserver.disconnect();
           this.stopWatchingDisplay?.();
           this.stopWatchingDisplay = null;
+          this.stopWatchingDpr?.();
+          this.stopWatchingDpr = null;
           window.removeEventListener("resize", this.onResize);
           this.enabled = false;
           this.release();
         }
+        watchDpr() {
+          this.stopWatchingDpr?.();
+          const media = window.matchMedia(`(resolution: ${window.devicePixelRatio || 1}dppx)`);
+          const onChange = () => {
+            this.watchDpr();
+            this.onResize();
+          };
+          media.addEventListener("change", onChange, { once: true });
+          this.stopWatchingDpr = () => media.removeEventListener("change", onChange);
+        }
         release() {
           cancelAnimationFrame(this.drawFrame);
           this.drawFrame = 0;
+          window.clearTimeout(this.retryTimer);
+          this.retryTimer = 0;
+          this.lostCount = 0;
           this.context?.unconfigure?.();
           this.device?.destroy?.();
           this.context = this.frameBuffer = this.rimBuffer = this.pipeline = this.bindGroup = null;
           this.rims = [];
           this.canvas.dataset.hdrCount = "0";
-          this.canvas.dataset.hdrRenderer = "disabled";
+          this.setRendererState("disabled");
           this.device = null;
           this.canvas.classList.remove("is-visible");
         }
@@ -2828,7 +3028,7 @@ fn fragmentMain(@builtin(position) position: vec4f) -> @location(0) vec4f {
           this.draw();
         }
         onDisplayChange = () => {
-          const enabled = isHdrDisplay() && document.body.classList.contains("hdr-highlights");
+          const enabled = this.wantsHdr();
           if (this.enabled === enabled) return;
           this.enabled = enabled;
           if (!enabled) return this.release();
@@ -2846,7 +3046,7 @@ fn fragmentMain(@builtin(position) position: vec4f) -> @location(0) vec4f {
         async initialize() {
           if (this.device || this.initializing || !this.enabled) return;
           if (!("gpu" in navigator)) {
-            this.canvas.dataset.hdrRenderer = "unavailable";
+            this.setRendererState("unavailable");
             return;
           }
           this.initializing = true;
@@ -2856,14 +3056,14 @@ fn fragmentMain(@builtin(position) position: vec4f) -> @location(0) vec4f {
             const adapter = await gpu?.requestAdapter();
             if (!this.enabled) return;
             if (!adapter) {
-              this.canvas.dataset.hdrRenderer = "unavailable";
+              this.setRendererState("unavailable");
               return;
             }
             const device = pending = await adapter.requestDevice();
             if (!this.enabled) return;
             const context = this.canvas.getContext("webgpu");
             if (!context) {
-              this.canvas.dataset.hdrRenderer = "unavailable";
+              this.setRendererState("unavailable");
               return;
             }
             context.configure({
@@ -2898,17 +3098,23 @@ fn fragmentMain(@builtin(position) position: vec4f) -> @location(0) vec4f {
             this.pipeline = pipeline;
             this.frameBuffer = frameBuffer;
             this.rimBuffer = rimBuffer;
-            this.canvas.dataset.hdrRenderer = "webgpu";
+            this.lostCount = 0;
+            this.setRendererState("webgpu");
             void device.lost.then((info) => {
               if (this.device !== device) return;
               this.device = null;
-              this.canvas.dataset.hdrRenderer = "lost";
+              this.context = this.frameBuffer = this.rimBuffer = this.pipeline = this.bindGroup = null;
+              this.setRendererState("lost");
               this.syncVisibility();
-              if (info?.reason !== "destroyed") void this.initialize();
+              if (info?.reason !== "destroyed" && this.enabled && this.lostCount < 3) {
+                const delay = 500 * 2 ** this.lostCount++;
+                window.clearTimeout(this.retryTimer);
+                this.retryTimer = window.setTimeout(() => void this.initialize(), delay);
+              }
             });
             this.syncVisibility();
           } catch {
-            this.canvas.dataset.hdrRenderer = "unavailable";
+            this.setRendererState("unavailable");
           } finally {
             pending?.destroy?.();
             this.initializing = false;
@@ -2987,7 +3193,7 @@ fn fragmentMain(@builtin(position) position: vec4f) -> @location(0) vec4f {
     return Array.from({ length: samples }, (_, index) => {
       const distanceFromSide = index / samples;
       const height = surface(distanceFromSide);
-      const delta = distanceFromSide < 1 ? 1e-4 : -1e-4;
+      const delta = 1e-4;
       const derivative = (surface(distanceFromSide + delta) - height) / delta;
       const normalLength = Math.hypot(derivative, 1);
       const refracted = refract(-derivative / normalLength, -1 / normalLength);
@@ -3135,14 +3341,23 @@ fn fragmentMain(@builtin(position) position: vec4f) -> @location(0) vec4f {
             if (record.type === "childList") {
               scan ||= [...record.addedNodes, ...record.removedNodes].some(includesGlass);
             } else if (record.target === document.body) {
-              if (!document.body.classList.contains("reduce-transparency")) this.tracked.forEach((_, element) => this.refract(element));
+              const reduced = document.body.classList.contains("reduce-transparency");
+              if (reduced !== this.reducedTransparency) {
+                this.reducedTransparency = reduced;
+                if (reduced) this.clearFilters();
+                else this.tracked.forEach((_, element) => this.refract(element));
+              }
+              if (this.hdr.active) moved = true;
+            } else if (this.hdr.active && !moved && includesGlass(record.target)) {
               moved = true;
-            } else if (includesGlass(record.target)) moved = true;
+            }
           }
           if (scan) this.scan();
           if (scan || moved) this.wake();
         });
         listeners = null;
+        stopWatchingDpr = null;
+        reducedTransparency = false;
         hovered = null;
         pointer = { x: -1e4, y: -1e4 };
         smoothPointer = { x: -1e4, y: -1e4 };
@@ -3159,8 +3374,10 @@ fn fragmentMain(@builtin(position) position: vec4f) -> @location(0) vec4f {
           this.defs.setAttribute("aria-hidden", "true");
           this.defs.innerHTML = "<defs></defs>";
           this.append(this.defs, this.hdr.canvas);
+          this.reducedTransparency = document.body.classList.contains("reduce-transparency");
           this.hdr.connect();
           this.scan();
+          this.watchDpr();
           this.mutationObserver.observe(document.body, { childList: true, subtree: true, attributes: true, attributeFilter: ["class", "hidden"] });
           this.listeners = new AbortController();
           const { signal } = this.listeners;
@@ -3177,6 +3394,8 @@ fn fragmentMain(@builtin(position) position: vec4f) -> @location(0) vec4f {
         disconnectedCallback() {
           this.resizeObserver.disconnect();
           this.mutationObserver.disconnect();
+          this.stopWatchingDpr?.();
+          this.stopWatchingDpr = null;
           this.listeners?.abort();
           this.listeners = null;
           cancelAnimationFrame(this.frame);
@@ -3240,6 +3459,28 @@ fn fragmentMain(@builtin(position) position: vec4f) -> @location(0) vec4f {
           filter.element.remove();
           this.filters.delete(key);
         }
+        /** Drops all SVG refraction filters when transparency is disabled. */
+        clearFilters() {
+          this.tracked.forEach((state, element) => {
+            if (!state.shapeKey) return;
+            this.release(state.shapeKey);
+            state.shapeKey = "";
+            element.style.removeProperty("--glass-backdrop");
+            delete element.dataset.glassFilter;
+          });
+        }
+        /** Rebuilds refraction maps when the window moves between displays with different pixel densities. */
+        watchDpr() {
+          this.stopWatchingDpr?.();
+          const media = window.matchMedia(`(resolution: ${window.devicePixelRatio || 1}dppx)`);
+          const onChange = () => {
+            this.watchDpr();
+            if (!this.reducedTransparency) this.tracked.forEach((_, element) => this.refract(element));
+            this.wake();
+          };
+          media.addEventListener("change", onChange, { once: true });
+          this.stopWatchingDpr = () => media.removeEventListener("change", onChange);
+        }
         onPointerMove = (event) => {
           this.pointer = { x: event.clientX, y: event.clientY };
           const element = event.target instanceof Element ? event.target.closest(GLASS_SELECTOR) : null;
@@ -3248,7 +3489,7 @@ fn fragmentMain(@builtin(position) position: vec4f) -> @location(0) vec4f {
             if (this.smoothPointer.x < -1e3) this.smoothPointer = { ...this.pointer };
             this.wake();
           }
-          if (element) {
+          if (element && !this.reducedTransparency) {
             const rect = element.getBoundingClientRect();
             element.style.setProperty("--glint-x", `${event.clientX - rect.left}px`);
             element.style.setProperty("--glint-y", `${event.clientY - rect.top}px`);
@@ -3261,11 +3502,13 @@ fn fragmentMain(@builtin(position) position: vec4f) -> @location(0) vec4f {
         };
         /** The layout may have changed: re-measure for a moment; the loop stops by itself once nothing moves. */
         wake = () => {
+          if (!this.hdr.active) return;
           this.measureUntil = performance.now() + SETTLE_MS;
           this.ease();
         };
         /** Only the pointer moved: the light eases towards it over rims already measured. */
         ease() {
+          if (!this.hdr.active) return;
           this.settleUntil = performance.now() + SETTLE_MS;
           if (!this.frame) this.frame = requestAnimationFrame(this.tick);
         }
@@ -3349,13 +3592,23 @@ fn fragmentMain(@builtin(position) position: vec4f) -> @location(0) vec4f {
         showRecent = false;
         connectedCallback() {
           historyChanges.addEventListener("clear", this.clearHistory);
+          this.addEventListener("focusout", this.onFocusOut);
           super.connectedCallback();
         }
         disconnectedCallback() {
           super.disconnectedCallback();
           historyChanges.removeEventListener("clear", this.clearHistory);
+          this.removeEventListener("focusout", this.onFocusOut);
           ++this.scan;
         }
+        onFocusOut = (event) => {
+          if (this.contains(event.relatedTarget)) return;
+          this.closeResults();
+          if (this.summoned && !this.input.value) {
+            this.summoned = false;
+            this.render();
+          }
+        };
         clearHistory = () => {
           ++this.scan;
           this.sites = [];
@@ -3364,10 +3617,15 @@ fn fragmentMain(@builtin(position) position: vec4f) -> @location(0) vec4f {
         };
         render() {
           const { showSearch } = appStore.state.settings.layout;
+          if (showSearch) this.summoned = false;
           this.hidden = !showSearch && !this.summoned;
           const changed = this.showRecent !== appStore.state.settings.layout.showRecent;
           this.showRecent = appStore.state.settings.layout.showRecent;
-          if (changed && !this.showRecent) invalidateHistory();
+          if (changed && !this.showRecent) {
+            ++this.scan;
+            this.sites = [];
+            clearHistoryCache();
+          }
           if (this.querySelector(".search-field")) {
             this.renderResults(true);
             if (changed && this.hasFocus && this.showRecent) void this.loadSites();
@@ -3415,14 +3673,6 @@ fn fragmentMain(@builtin(position) position: vec4f) -> @location(0) vec4f {
             this.renderResults();
           });
           input.addEventListener("keydown", this.onKeyDown);
-          this.addEventListener("focusout", (event) => {
-            if (this.contains(event.relatedTarget)) return;
-            this.closeResults();
-            if (this.summoned && !input.value) {
-              this.summoned = false;
-              this.render();
-            }
-          });
           this.results.addEventListener("pointerdown", (event) => event.preventDefault());
           this.results.addEventListener("click", (event) => {
             const target = event.target;
@@ -3739,10 +3989,12 @@ fn fragmentMain(@builtin(position) position: vec4f) -> @location(0) vec4f {
         /** The current framing in window-independent terms. */
         get framing() {
           const box = this.box();
+          const width = Math.max(1, this.view.scale * box.width);
+          const height = Math.max(1, this.view.scale * box.height);
           return {
             scale: round(this.view.scale),
-            x: round(clamp2((innerWidth / 2 - box.left - this.view.x) / (this.view.scale * box.width), 0, 1)),
-            y: round(clamp2((innerHeight / 2 - box.top - this.view.y) / (this.view.scale * box.height), 0, 1))
+            x: round(clamp2((innerWidth / 2 - box.left - this.view.x) / width, 0, 1)),
+            y: round(clamp2((innerHeight / 2 - box.top - this.view.y) / height, 0, 1))
           };
         }
         /** Shows a saved framing at once, fitted to the current window and picture. */
@@ -3928,12 +4180,14 @@ fn fragmentMain(@builtin(position) position: vec4f) -> @location(0) vec4f {
         }
         /** Share of the window the picture covers. */
         coverage() {
+          const area = innerWidth * innerHeight;
+          if (area <= 0) return 1;
           const box = this.box();
           const left = Math.max(0, box.left + this.view.x);
           const top2 = Math.max(0, box.top + this.view.y);
           const right = Math.min(innerWidth, box.left + this.view.x + box.width * this.view.scale);
           const bottom = Math.min(innerHeight, box.top + this.view.y + box.height * this.view.scale);
-          return Math.max(0, right - left) * Math.max(0, bottom - top2) / (innerWidth * innerHeight);
+          return Math.max(0, right - left) * Math.max(0, bottom - top2) / area;
         }
         settleTo(target) {
           window.clearTimeout(this.gestureTimer);
@@ -4101,11 +4355,13 @@ fn fragmentMain(@builtin(position) position: vec4f) -> @location(0) vec4f {
         dataToken = 0;
         mediaUsageKey = "";
         stopWatchingDisplay = null;
+        onHdrState = () => this.syncHdrDescription();
         connectedCallback() {
           super.connectedCallback();
           this.orient();
           this.narrow.addEventListener("change", this.orient);
-          this.stopWatchingDisplay = onHdrDisplayChange(() => this.syncHdrDescription());
+          this.stopWatchingDisplay = onHdrDisplayChange(this.onHdrState);
+          document.addEventListener("hdr-state", this.onHdrState);
           document.addEventListener("paste", this.onPaste);
         }
         open() {
@@ -4131,12 +4387,15 @@ fn fragmentMain(@builtin(position) position: vec4f) -> @location(0) vec4f {
           super.disconnectedCallback();
           this.stopWatchingDisplay?.();
           this.stopWatchingDisplay = null;
+          document.removeEventListener("hdr-state", this.onHdrState);
           document.removeEventListener("paste", this.onPaste);
           this.narrow.removeEventListener("change", this.orient);
           this.releasePreview();
         }
-        handleStoreChange() {
+        handleStoreChange(changes) {
           this.syncControls(appStore.state.settings);
+          if (!changes || changes.includes("settings.appearance")) this.syncHdrDescription();
+          if (!changes || changes.includes("settings.wallpaper")) this.mediaUsageKey = "";
           if (this.openState) this.refreshVisible();
         }
         render() {
@@ -4239,7 +4498,7 @@ fn fragmentMain(@builtin(position) position: vec4f) -> @location(0) vec4f {
           return pane("data", "\u6570\u636E", `
             ${group("", `
                 ${infoRow("Chrome \u540C\u6B65", '<span class="sync-summary"></span>', '<span class="row-value sync-usage"></span>')}
-                ${infoRow("\u672C\u5730\u5A92\u4F53", "\u89C6\u9891\u4E0E\u56FE\u7247\u58C1\u7EB8\u4FDD\u5B58\u5728\u672C\u673A\uFF0C\u4E0D\u5360\u7528\u540C\u6B65\u7A7A\u95F4", '<span class="row-value media-usage"></span><button class="pill-button" data-recover="image" hidden>\u627E\u56DE\u56FE\u7247</button><button class="pill-button" data-recover="video" hidden>\u627E\u56DE\u89C6\u9891</button>')}
+                ${infoRow("\u672C\u5730\u5A92\u4F53", "\u89C6\u9891\u4E0E\u56FE\u7247\u58C1\u7EB8\u4FDD\u5B58\u5728\u672C\u673A\uFF0C\u4E0D\u5360\u7528\u540C\u6B65\u7A7A\u95F4", '<span class="row-value media-usage"></span><button class="pill-button" type="button" data-recover="image" hidden>\u627E\u56DE\u56FE\u7247</button><button class="pill-button" type="button" data-recover="video" hidden>\u627E\u56DE\u89C6\u9891</button>')}
             `)}
             ${group("\u5907\u4EFD", `
                 ${infoRow("\u5BFC\u51FA\u5907\u4EFD", "\u4E66\u7B7E\u3001\u8BBE\u7F6E\u548C\u672C\u5730\u58C1\u7EB8\uFF0C\u4E00\u4E2A JSON \u6587\u4EF6", '<button class="pill-button export-data" type="button">\u5BFC\u51FA\u2026</button>')}
@@ -4301,10 +4560,16 @@ fn fragmentMain(@builtin(position) position: vec4f) -> @location(0) vec4f {
               void this.applySegment(groupElement.dataset.segment ?? "", button.dataset.value ?? "");
             }));
             groupElement.addEventListener("keydown", (event) => {
-              if (event.key !== "ArrowLeft" && event.key !== "ArrowRight") return;
-              event.preventDefault();
               const current = buttons.indexOf(document.activeElement);
-              const next = buttons[(current + (event.key === "ArrowRight" ? 1 : -1) + buttons.length) % buttons.length];
+              const target = {
+                ArrowRight: (current + 1) % buttons.length,
+                ArrowLeft: (current - 1 + buttons.length) % buttons.length,
+                Home: 0,
+                End: buttons.length - 1
+              }[event.key];
+              if (target === void 0) return;
+              event.preventDefault();
+              const next = buttons[target];
               buttons.forEach((button) => {
                 button.tabIndex = button === next ? 0 : -1;
               });
@@ -4356,7 +4621,7 @@ fn fragmentMain(@builtin(position) position: vec4f) -> @location(0) vec4f {
           windowElement.addEventListener("dragover", this.onDragOver);
           windowElement.addEventListener("dragleave", this.onDragLeave);
           windowElement.addEventListener("drop", this.onDrop);
-          this.querySelector(".reset-wallpaper")?.addEventListener("click", () => void resetWallpaper().catch(notifyError));
+          this.querySelector(".reset-wallpaper")?.addEventListener("click", (event) => void this.withBusy(event.currentTarget, resetWallpaper));
           this.querySelector(".reset-framing")?.addEventListener("click", () => {
             document.querySelector("wallpaper-surface")?.resetFraming();
             this.querySelector(".upload-wallpaper button")?.focus();
@@ -4376,9 +4641,10 @@ fn fragmentMain(@builtin(position) position: vec4f) -> @location(0) vec4f {
             const input = event.target;
             const file = input.files?.[0];
             input.value = "";
-            if (file) void this.importData(file);
+            const button = this.querySelector(".import-data button");
+            if (file) void this.withBusy(button, () => this.importData(file));
           });
-          this.querySelector(".reset-data")?.addEventListener("click", () => void this.resetData());
+          this.querySelector(".reset-data")?.addEventListener("click", (event) => void this.withBusy(event.currentTarget, () => this.resetData()));
         }
         selectPane(target) {
           this.activePane = target;
@@ -4422,7 +4688,7 @@ fn fragmentMain(@builtin(position) position: vec4f) -> @location(0) vec4f {
           this.querySelectorAll(".settings-pane").forEach((paneElement) => {
             let paneMatches = 0;
             paneElement.querySelectorAll(".setting-row").forEach((row) => {
-              const match = (row.dataset.search ?? row.textContent ?? "").toLowerCase().includes(query);
+              const match = `${row.dataset.search ?? ""} ${row.textContent ?? ""}`.toLowerCase().includes(query);
               row.hidden = !match;
               if (match) paneMatches += 1;
             });
@@ -4507,6 +4773,8 @@ fn fragmentMain(@builtin(position) position: vec4f) -> @location(0) vec4f {
           if (reset) reset.hidden = wallpaper.type === "gradient";
           const resetFraming = this.querySelector(".reset-framing");
           if (resetFraming) resetFraming.hidden = isDefault(wallpaper.framing);
+          const wallpaperName = this.querySelector(".wallpaper-name");
+          if (wallpaperName) wallpaperName.textContent = wallpaperLabel(wallpaper);
         }
         async withBusy(control, task) {
           if (control.classList.contains("is-busy")) return;
@@ -4702,25 +4970,23 @@ fn fragmentMain(@builtin(position) position: vec4f) -> @location(0) vec4f {
           }
         }
         async importData(file) {
-          try {
-            if (file.size > 64 * 1024 * 1024 && !await confirmAction({
-              title: "\u8BFB\u53D6\u5927\u578B\u5907\u4EFD\uFF1F",
-              body: `\u6587\u4EF6\u5927\u5C0F\u4E3A ${formatBytes(file.size)}\uFF0C\u89E3\u6790\u9700\u8981\u989D\u5916\u5185\u5B58\u3002`,
-              confirmText: "\u7EE7\u7EED"
-            })) return;
-            const { state, media, dropped } = await backupService.prepare(await backupService.read(file));
-            const confirmed = await confirmAction({
-              title: "\u4ECE\u5907\u4EFD\u6062\u590D\uFF1F",
-              body: `\u5F53\u524D ${appStore.state.bookmarks.length} \u4E2A\u4E66\u7B7E\u5C06\u66FF\u6362\u4E3A ${state.bookmarks.length} \u4E2A\u3002${dropped ? "\u5DF2\u8FC7\u6EE4 " + dropped + " \u6761\u65E0\u6548\u6216\u91CD\u590D\u8BB0\u5F55\u3002" : ""}\u6587\u4EF6\u5939\u3001\u8BBE\u7F6E\u548C\u6700\u8FD1\u641C\u7D22\u4E5F\u4F1A\u66FF\u6362\u5E76\u540C\u6B65\u3002${media ? "\u672C\u673A\u58C1\u7EB8\u4F1A\u88AB\u66FF\u6362\u3002" : "\u4FDD\u7559\u672C\u673A\u58C1\u7EB8\u3002"}\u5EFA\u8BAE\u5148\u5BFC\u51FA\u5F53\u524D\u6570\u636E\u3002`,
-              confirmText: "\u6062\u590D",
-              danger: true
-            });
-            if (!confirmed) return;
-            await appStore.replaceImportedData(state, media);
-            notify("\u5DF2\u4ECE\u5907\u4EFD\u6062\u590D", "success");
-          } catch (error) {
-            notifyError(error);
-          }
+          if (file.size > 64 * 1024 * 1024 && !await confirmAction({
+            title: "\u8BFB\u53D6\u5927\u578B\u5907\u4EFD\uFF1F",
+            body: `\u6587\u4EF6\u5927\u5C0F\u4E3A ${formatBytes(file.size)}\uFF0C\u89E3\u6790\u9700\u8981\u989D\u5916\u5185\u5B58\u3002`,
+            confirmText: "\u7EE7\u7EED"
+          })) return;
+          const { state, media, dropped } = await backupService.prepare(await backupService.read(file));
+          const confirmed = await confirmAction({
+            title: "\u4ECE\u5907\u4EFD\u6062\u590D\uFF1F",
+            body: `\u5F53\u524D ${appStore.state.bookmarks.length} \u4E2A\u4E66\u7B7E\u5C06\u66FF\u6362\u4E3A ${state.bookmarks.length} \u4E2A\u3002${dropped ? "\u5DF2\u8FC7\u6EE4 " + dropped + " \u6761\u65E0\u6548\u6216\u91CD\u590D\u8BB0\u5F55\u3002" : ""}\u6587\u4EF6\u5939\u3001\u8BBE\u7F6E\u548C\u6700\u8FD1\u641C\u7D22\u4E5F\u4F1A\u66FF\u6362\u5E76\u540C\u6B65\u3002${media ? "\u672C\u673A\u58C1\u7EB8\u4F1A\u88AB\u66FF\u6362\u3002" : "\u4FDD\u7559\u672C\u673A\u58C1\u7EB8\u3002"}\u5EFA\u8BAE\u5148\u5BFC\u51FA\u5F53\u524D\u6570\u636E\u3002`,
+            confirmText: "\u6062\u590D",
+            danger: true
+          });
+          if (!confirmed) return;
+          await appStore.replaceImportedData(state, media);
+          this.mediaUsageKey = "";
+          if (this.openState) this.refreshVisible();
+          notify("\u5DF2\u4ECE\u5907\u4EFD\u6062\u590D", "success");
         }
         async resetData() {
           const confirmed = await confirmAction({
@@ -4730,12 +4996,10 @@ fn fragmentMain(@builtin(position) position: vec4f) -> @location(0) vec4f {
             danger: true
           });
           if (!confirmed) return;
-          try {
-            await appStore.reset();
-            notify("\u5DF2\u6E05\u7A7A\u6240\u6709\u6570\u636E", "success");
-          } catch (error) {
-            notifyError(error);
-          }
+          await appStore.reset();
+          this.mediaUsageKey = "";
+          if (this.openState) this.refreshVisible();
+          notify("\u5DF2\u6E05\u7A7A\u6240\u6709\u6570\u636E", "success");
         }
       };
     }
@@ -4779,6 +5043,7 @@ fn fragmentMain(@builtin(position) position: vec4f) -> @location(0) vec4f {
         refreshTimer = 0;
         refreshToken = 0;
         battery = null;
+        showStatus = false;
         connectedCallback() {
           super.connectedCallback();
           void this.refresh();
@@ -4809,9 +5074,9 @@ fn fragmentMain(@builtin(position) position: vec4f) -> @location(0) vec4f {
         onVisibility = () => {
           if (document.visibilityState === "visible") void this.refresh();
         };
-        /** Only sound starting or stopping, muting, or the playing tab's title matter; page loads elsewhere do not. */
+        /** Only sound starting or stopping, muting, or the playing tab's title/URL matter; page loads elsewhere do not. */
         onTabUpdated = (tabId, change) => {
-          if ("audible" in change || "mutedInfo" in change || "title" in change && tabId === this.status.media?.id) this.scheduleRefresh();
+          if ("audible" in change || "mutedInfo" in change || ("title" in change || "url" in change) && tabId === this.status.media?.id) this.scheduleRefresh();
         };
         /** Bursts of events (a download starting fires several) collapse into one read. */
         scheduleRefresh = () => {
@@ -4819,12 +5084,14 @@ fn fragmentMain(@builtin(position) position: vec4f) -> @location(0) vec4f {
           this.refreshTimer = window.setTimeout(() => void this.refresh(), 150);
         };
         handleStoreChange() {
+          if (this.showStatus === appStore.state.settings.layout.showStatus) return;
           this.render();
           void this.refresh();
         }
         render() {
+          this.showStatus = appStore.state.settings.layout.showStatus;
           const focused = this.contains(document.activeElement) ? ["media-open", "media-mute", "download-capsule"].find((name) => document.activeElement?.classList.contains(name)) : void 0;
-          this.hidden = !appStore.state.settings.layout.showStatus;
+          this.hidden = !this.showStatus;
           const { media, downloads, battery } = this.status;
           const muteLabel = media?.muted ? "\u53D6\u6D88\u9759\u97F3" : "\u9759\u97F3";
           this.innerHTML = [
@@ -4844,6 +5111,10 @@ fn fragmentMain(@builtin(position) position: vec4f) -> @location(0) vec4f {
             battery ? `<span data-glass class="glass glass-dark capsule battery-capsule ${battery.level <= 0.2 && !battery.charging ? "is-low" : ""}" title="${battery.charging ? "\u6B63\u5728\u5145\u7535" : "\u6B63\u5728\u4F7F\u7528\u7535\u6C60"}">${battery.charging ? ICONS.bolt : ICONS.battery}<span class="visually-hidden">${battery.charging ? "\u6B63\u5728\u5145\u7535\uFF0C\u7535\u91CF" : "\u6B63\u5728\u4F7F\u7528\u7535\u6C60\uFF0C\u7535\u91CF"}</span><span>${Math.round(battery.level * 100)}%</span></span>` : ""
           ].join("");
           if (focused) this.querySelector(`.${focused}`)?.focus();
+          this.querySelector(".media-art")?.addEventListener("error", (event) => {
+            const image = event.currentTarget;
+            if (image.src !== DEFAULT_ICON) image.src = DEFAULT_ICON;
+          });
           this.querySelector(".media-open")?.addEventListener("click", () => {
             if (media) void showTab(media).catch(notifyError);
           });
@@ -4882,7 +5153,7 @@ fn fragmentMain(@builtin(position) position: vec4f) -> @location(0) vec4f {
               windowId: tab.windowId,
               title: tab.title || "\u6B63\u5728\u64AD\u653E",
               host: hostOf(tab.url ?? "") || "\u5176\u4ED6",
-              icon: tab.url ? faviconUrl(tab.url, 64) : "",
+              icon: tab.url ? faviconUrl(tab.url, 64) : DEFAULT_ICON,
               muted: Boolean(tab.mutedInfo?.muted)
             } : null,
             downloads: downloads.map((item) => item.id),
@@ -4928,7 +5199,8 @@ fn fragmentMain(@builtin(position) position: vec4f) -> @location(0) vec4f {
           button.setAttribute("aria-label", "\u6682\u505C\u52A8\u6001\u58C1\u7EB8");
           button.disabled = Boolean(reason);
           button.title = reason || (paused ? "\u64AD\u653E\u52A8\u6001\u58C1\u7EB8" : "\u6682\u505C\u52A8\u6001\u58C1\u7EB8");
-          button.setAttribute("aria-description", reason);
+          if (reason) button.setAttribute("aria-description", reason);
+          else button.removeAttribute("aria-description");
           if (button.getAttribute("aria-pressed") === String(paused)) return;
           button.setAttribute("aria-pressed", String(paused));
           button.innerHTML = paused ? ICONS.play : ICONS.pause;
@@ -4938,30 +5210,35 @@ fn fragmentMain(@builtin(position) position: vec4f) -> @location(0) vec4f {
   });
 
   // src/components/wallpaper-surface.ts
+  function clearUnmuteWait() {
+    unmuteTarget = null;
+    if (!unmuteListener) return;
+    window.removeEventListener("pointerdown", unmuteListener, true);
+    window.removeEventListener("keydown", unmuteListener, true);
+    unmuteListener = null;
+  }
   function applySound(video, sound) {
     if (!sound) {
       video.muted = true;
+      clearUnmuteWait();
       return;
     }
     if (navigator.userActivation?.hasBeenActive) {
       video.muted = false;
+      clearUnmuteWait();
       return;
     }
     unmuteTarget = video;
-    if (waitingForGesture) return;
-    waitingForGesture = true;
-    const unmute = () => {
-      window.removeEventListener("pointerdown", unmute, true);
-      window.removeEventListener("keydown", unmute, true);
-      waitingForGesture = false;
+    if (unmuteListener) return;
+    unmuteListener = () => {
       const target = unmuteTarget;
-      unmuteTarget = null;
+      clearUnmuteWait();
       if (target?.isConnected && appStore.state.settings.wallpaper.sound) target.muted = false;
     };
-    window.addEventListener("pointerdown", unmute, true);
-    window.addEventListener("keydown", unmute, true);
+    window.addEventListener("pointerdown", unmuteListener, true);
+    window.addEventListener("keydown", unmuteListener, true);
   }
-  var SCENE_SIZE, BLEED, LIGHT_BACKDROP_BELOW, WallpaperSurface, unmuteTarget, waitingForGesture, SCENE;
+  var SCENE_SIZE, BLEED, LIGHT_BACKDROP_BELOW, WallpaperSurface, unmuteTarget, unmuteListener, SCENE;
   var init_wallpaper_surface = __esm({
     "src/components/wallpaper-surface.ts"() {
       "use strict";
@@ -5024,13 +5301,15 @@ fn fragmentMain(@builtin(position) position: vec4f) -> @location(0) vec4f {
           this.battery?.removeEventListener?.("chargingchange", this.syncPlayback);
           ++this.renderToken;
           this.appliedMediaKey = this.pendingMediaKey = this.failedMediaKey = "";
+          clearUnmuteWait();
           this.querySelectorAll("video").forEach((video) => this.disposeVideo(video));
           this.releaseObjectUrl();
         }
         get state() {
-          const { pauseOnBattery, pauseWhenHidden } = appStore.state.settings.wallpaper;
+          const { type, pauseOnBattery, pauseWhenHidden } = appStore.state.settings.wallpaper;
           const reason = pauseOnBattery && this.battery && !this.battery.charging ? "\u4F7F\u7528\u7535\u6C60\u65F6\u5DF2\u6682\u505C" : pauseWhenHidden && document.hidden ? "\u6807\u7B7E\u9875\u4E0D\u53EF\u89C1\u65F6\u5DF2\u6682\u505C" : "";
-          return { animated: !this.appliedMediaKey.startsWith("local:"), paused: Boolean(reason) || this.userPaused, reason };
+          const animated = this.appliedMediaKey ? !this.appliedMediaKey.startsWith("local:") : type !== "local";
+          return { animated, paused: Boolean(reason) || this.userPaused, reason };
         }
         togglePaused() {
           if (this.state.reason) return;
@@ -5139,7 +5418,6 @@ fn fragmentMain(@builtin(position) position: vec4f) -> @location(0) vec4f {
           if (!host) return;
           let candidateUrl = "";
           let candidateVideo = null;
-          let tone = "dark";
           try {
             if (wallpaper.type === "video") {
               const blob = await exclusive(() => mediaStore.get("video"));
@@ -5162,7 +5440,7 @@ fn fragmentMain(@builtin(position) position: vec4f) -> @location(0) vec4f {
               candidateVideo.style.removeProperty("visibility");
               const video = candidateVideo;
               const pixels = samplePixels(video);
-              tone = toneOf(pixels);
+              this.pictureTone = toneOf(pixels);
               this.commitMedia(host, candidateVideo, candidateUrl, "");
               this.setPicture({ width: video.videoWidth, height: video.videoHeight }, backdropOf(pixels));
               candidateUrl = "";
@@ -5177,12 +5455,13 @@ fn fragmentMain(@builtin(position) position: vec4f) -> @location(0) vec4f {
               await image.decode();
               if (token !== this.renderToken) return;
               const pixels = samplePixels(image);
-              tone = toneOf(pixels);
+              this.pictureTone = toneOf(pixels);
               this.commitMedia(host, null, candidateUrl, `url("${candidateUrl}")`);
               this.setPicture({ width: image.naturalWidth, height: image.naturalHeight }, backdropOf(pixels));
               candidateUrl = "";
             } else {
               if (token !== this.renderToken) return;
+              this.pictureTone = "dark";
               this.commitMedia(host, null, "", "");
               host.innerHTML = SCENE;
               this.setPicture(SCENE_SIZE, SCENE_BACKDROP);
@@ -5191,8 +5470,6 @@ fn fragmentMain(@builtin(position) position: vec4f) -> @location(0) vec4f {
             this.failedMediaKey = "";
             this.userPaused = false;
             this.syncPlayback();
-            this.pictureTone = tone;
-            this.reportTone();
           } catch (error) {
             if (token === this.renderToken) {
               if (!this.appliedMediaKey) {
@@ -5201,7 +5478,6 @@ fn fragmentMain(@builtin(position) position: vec4f) -> @location(0) vec4f {
                 this.appliedMediaKey = "gradient:";
                 this.pictureTone = "dark";
                 this.setPicture(SCENE_SIZE, SCENE_BACKDROP);
-                this.reportTone();
               }
               this.syncPlayback();
               this.failedMediaKey = mediaKey;
@@ -5255,7 +5531,7 @@ fn fragmentMain(@builtin(position) position: vec4f) -> @location(0) vec4f {
         }
       };
       unmuteTarget = null;
-      waitingForGesture = false;
+      unmuteListener = null;
       SCENE = `
 <svg class="scene" viewBox="0 0 1440 900" preserveAspectRatio="xMidYMid slice" aria-hidden="true">
     <defs>
@@ -5374,10 +5650,11 @@ fn fragmentMain(@builtin(position) position: vec4f) -> @location(0) vec4f {
           this.innerHTML = '<div class="app-loading" role="status"><span></span><p>\u6B63\u5728\u8F7D\u5165\u4E66\u7B7E\u2026</p></div>';
           try {
             await appStore.init();
+            if (!this.isConnected) return;
             this.updateClasses();
-            this.render();
             this.listeners = new AbortController();
             const { signal } = this.listeners;
+            this.render(signal);
             if (appStore.warning) notify(appStore.warning, "error", 1e4);
             appStore.addEventListener("warning", () => notify(appStore.warning, "error", 1e4), { signal });
             appStore.addEventListener("change", this.onStoreChange, { signal });
@@ -5397,9 +5674,9 @@ fn fragmentMain(@builtin(position) position: vec4f) -> @location(0) vec4f {
           this.listeners = null;
           window.clearTimeout(this.idleTimer);
         }
-        render() {
-          this.addEventListener("wallpaper-error", this.onWallpaperError);
-          this.addEventListener("wallpaper-tone", this.onWallpaperTone);
+        render(signal) {
+          this.addEventListener("wallpaper-error", this.onWallpaperError, { signal });
+          this.addEventListener("wallpaper-tone", this.onWallpaperTone, { signal });
           this.innerHTML = `
             <wallpaper-surface></wallpaper-surface>
             <div class="home">
@@ -5505,7 +5782,7 @@ fn fragmentMain(@builtin(position) position: vec4f) -> @location(0) vec4f {
             return;
           }
           if (hasOpenLayer()) return;
-          if (commandK || event.key === "/" && !isTypingTarget(event.target)) {
+          if (commandK || event.key === "/" && !event.metaKey && !event.ctrlKey && !event.altKey && !isTypingTarget(event.target)) {
             event.preventDefault();
             this.search?.focusField();
           }

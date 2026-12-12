@@ -253,7 +253,9 @@ body.glass-tinted .glass {
     background: var(--glass-dark-bg);
 }
 
-body.glass-tinted .glass:hover {
+.glass-dark:hover,
+body.glass-tinted .glass:hover,
+body.glass-tinted .search-field:focus-within {
     background: color-mix(in srgb, var(--glass-dark-bg), white 8%);
 }
 
@@ -265,6 +267,8 @@ body.glass-tinted .glass:hover {
 }
 
 body.reduce-transparency .glass,
+body.reduce-transparency .glass:hover,
+body.reduce-transparency .search-field:focus-within,
 body.reduce-transparency .glass-panel {
     background: var(--panel-solid);
     backdrop-filter: none;
@@ -1357,6 +1361,9 @@ search-box,
 .home-footer,
 backup-toast {
     --idle-fade: opacity 180ms var(--ease-out);
+}
+
+.home-footer {
     transition: translate 180ms var(--ease-out);
 }
 
@@ -1400,8 +1407,6 @@ body.is-idle dashboard-header {
     opacity: 0.85;
     transition-duration: 600ms;
 }
-
-
 
 /* ---- Settings window ----------------------------------------------------
    Laid out like macOS System Settings: a sidebar of coloured icon tiles and
@@ -2281,6 +2286,12 @@ backup-toast {
     }
 }
 
+@media (max-width: 640px) and (max-height: 620px) {
+    .home {
+        padding-top: 56px;
+    }
+}
+
 @media (max-height: 400px) {
     .hero-time { font-size: 40px; }
     .hero-date { font-size: 13px; }
@@ -2364,10 +2375,7 @@ backup-toast {
         transition: background-color 200ms ease, var(--idle-fade);
     }
 
-    .top-bar,
-    search-box,
     .home-footer,
-    backup-toast,
     .switch-thumb,
     .slider::-webkit-slider-thumb {
         transition: none;
@@ -2378,7 +2386,26 @@ backup-toast {
     }
 
     :is(.modal, .settings-window, .context-menu) {
+        scale: none;
         transition-property: opacity, display, overlay;
+    }
+
+    button.glass:active,
+    .pill-button:active,
+    .slider:active::-webkit-slider-thumb {
+        scale: none;
+    }
+
+    .toast.is-leaving,
+    body.is-idle .home-footer {
+        translate: none;
+    }
+
+    @starting-style {
+        .toast,
+        .backup-toast {
+            translate: none;
+        }
     }
 
     .wallpaper-media .scene,
@@ -2386,6 +2413,4 @@ backup-toast {
     .equalizer span {
         animation: none !important;
     }
-
-
 }
