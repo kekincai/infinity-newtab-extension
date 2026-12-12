@@ -13,10 +13,11 @@ import {
     decodeBookmarks,
     encodeBookmarks,
     staleBookmarkKeys,
-    storedChunkCount
+    checkFolders
 } from './bookmark-storage';
-import { localClear, localGet, localSet, onStorageChanged, storageClear, storageGet, storageRemove, storageSet } from './storage';
-import { mediaStore } from './media-store';
+import { localSet, onStorageChanged, storageClear, storageGet, storageRemove, storageSet } from './storage';
+import { mediaStore, type MediaSnapshot } from './media-store';
+import { changeMedia, exclusive } from './coordinator';
 import type { AppSettings, AppState, Bookmark, SettingsSection, WallpaperSettings } from './types';
 import { ROOT_FOLDER, cleanText, compareBookmarks, normalizeUrl, sanitizeRemoteUrl } from './utils';
 
@@ -26,6 +27,7 @@ const ALL_CHANGES: StoreChangeKey[] = [
     'folders',
     'recentSearches',
     'lastBackupPrompt',
+    'nextBackupReminder',
     'settings.appearance',
     'settings.wallpaper',
     'settings.layout'
@@ -44,20 +46,14 @@ function initialState(): AppState {
 /** Whether this device holds the picture or video a wallpaper setting points at. */
 export type MediaCheck = (kind: 'image' | 'video') => Promise<boolean>;
 
-const hasStoredMedia: MediaCheck = async (kind) => {
-    try {
-        return Boolean(await mediaStore.get(kind));
-    } catch {
-        return false;
-    }
+const hasStoredMedia: MediaCheck = async (kind) => Boolean(await mediaStore.get(kind));
+
+type Stored = Record<string, unknown>;
+const missingFolder = () => new Error('目标文件夹已被删除或重命名，请重新选择');
+const checkName = (name: string) => {
+    if (name === '书签' || name === ROOT_FOLDER) throw new Error('“书签”和“全部”是保留名称，请换一个名称');
 };
 
-/**
- * The page's copy of everything in storage: bookmarks and settings from sync,
- * the wallpaper settings from this device's local area. Writes run one at a
- * time, and changes made by other tabs or devices are reloaded so a later save
- * here never overwrites them with stale data.
- */
 export class AppStore extends EventTarget {
     constructor(private readonly hasMedia: MediaCheck = hasStoredMedia) {
         super();
@@ -65,19 +61,43 @@ export class AppStore extends EventTarget {
 
     private stateValue = initialState();
     private initialized: Promise<void> | null = null;
-    private bookmarkChunks = 0;
-    private queue: Promise<unknown> = Promise.resolve();
+    private listening = false;
     private reloadQueued = false;
+    private reloadSync = false;
+    private retryTimer?: ReturnType<typeof setTimeout>;
+    private retryCount = 0;
+    private hasSnapshot = false;
+    warning = '';
 
     get state(): Readonly<AppState> {
         return this.stateValue;
     }
 
     init(): Promise<void> {
-        this.initialized ??= this.serial(async () => {
-            this.stateValue = await this.read();
-            this.emit(ALL_CHANGES);
+        if (!this.listening) {
+            this.listening = true;
             onStorageChanged(this.queueReload);
+        }
+        this.initialized ??= exclusive(async (device) => {
+            const stored = await storageGet<Stored>(null);
+            const synced = isRecord(stored.settings) ? stored.settings : {};
+            const wallpaper = device.wallpaper ?? await this.adoptSyncedWallpaper(synced.wallpaper);
+            try {
+                this.stateValue = this.read(stored, wallpaper);
+                await this.cacheBookmarks(this.stateValue);
+            } catch (error) {
+                // Keep the settings and restore UI available even on a cold start.
+                this.stateValue.settings = sanitizeSettings({ ...synced, wallpaper });
+                this.stateValue.recentSearches = normalizeRecentSearches(stored.recentSearches);
+                const cache = await chrome.storage.session?.get('lastGoodBookmarks').catch(() => null);
+                if (Array.isArray(cache?.lastGoodBookmarks?.bookmarks)) {
+                    this.stateValue.bookmarks = sanitizeBookmarks(cache.lastGoodBookmarks.bookmarks);
+                    this.stateValue.folders = normalizeFolders(cache.lastGoodBookmarks.folders, this.stateValue.bookmarks);
+                    this.hasSnapshot = true;
+                }
+                this.report(error);
+            }
+            this.emit(ALL_CHANGES);
         });
         this.initialized.catch(() => { this.initialized = null; });
         return this.initialized;
@@ -97,6 +117,7 @@ export class AppStore extends EventTarget {
 
     async addFolder(value: string): Promise<boolean> {
         const name = cleanText(value, 80);
+        checkName(name);
         let added = false;
         await this.commit((draft) => {
             if (!name || draft.folders.includes(name)) return false;
@@ -108,8 +129,10 @@ export class AppStore extends EventTarget {
 
     async renameFolder(from: string, to: string): Promise<boolean> {
         const name = cleanText(to, 80);
+        checkName(name);
         let renamed = false;
         await this.commit((draft) => {
+            if (!draft.folders.includes(from)) throw missingFolder();
             if (!name || from === ROOT_FOLDER || (name !== from && draft.folders.includes(name))) return false;
             draft.folders = draft.folders.map((folder) => folder === from ? name : folder);
             draft.bookmarks.forEach((bookmark) => {
@@ -137,7 +160,8 @@ export class AppStore extends EventTarget {
         await this.commit((draft) => {
             bookmark = normalizeBookmarkInput(input, draft);
             draft.bookmarks.push(bookmark);
-        }, ['bookmarks']);
+            if (!draft.lastBackupPrompt) draft.lastBackupPrompt = Date.now();
+        }, ['bookmarks', 'lastBackupPrompt']);
         return bookmark!;
     }
 
@@ -166,7 +190,7 @@ export class AppStore extends EventTarget {
         await this.commit((draft) => {
             const bookmark = draft.bookmarks.find((item) => String(item.id) === String(id));
             if (!bookmark) throw new Error('找不到拖动的书签');
-            const destination = draft.folders.includes(targetFolder) ? targetFolder : ROOT_FOLDER;
+            const destination = requireFolder(draft.folders, targetFolder);
             const source = bookmark.folder;
             bookmark.folder = destination;
             const destinationList = draft.bookmarks
@@ -192,148 +216,225 @@ export class AppStore extends EventTarget {
         const value = cleanText(query, 200);
         if (!value) return;
         await this.commit((draft) => {
+            if (!draft.settings.layout.saveSearches) return false;
             draft.recentSearches = fitRecentSearches([value, ...draft.recentSearches.filter((item) => item !== value)]);
         }, ['recentSearches']);
     }
 
     async setLastBackupPrompt(value = Date.now()): Promise<void> {
-        await this.commit((draft) => { draft.lastBackupPrompt = value; }, ['lastBackupPrompt']);
+        await this.commit((draft) => {
+            draft.lastBackupPrompt = value;
+            draft.nextBackupReminder = 0;
+        }, ['lastBackupPrompt', 'nextBackupReminder']);
     }
 
-    /** Replaces everything with an already sanitized backup (see `sanitizeImportedData`). */
-    replaceImportedData(next: AppState): Promise<void> {
-        return this.serial(async () => {
+    async snoozeBackup(): Promise<void> {
+        await this.commit((draft) => {
+            draft.nextBackupReminder = Date.now() + 86400000;
+        }, ['nextBackupReminder']);
+    }
+
+    /** Capture settings and both Blobs under the same lock, encode them after release. */
+    snapshot(includeMedia: boolean): Promise<{ state: AppState; media?: MediaSnapshot; recovered?: boolean }> {
+        return exclusive(async ({ wallpaper }) => {
+            const stored = await storageGet<Stored>(null);
+            let state: AppState;
+            try {
+                state = this.read(stored, wallpaper);
+            } catch (error) {
+                if (includeMedia || !this.hasSnapshot) throw error;
+                // A recovery download must never write a reminder into a broken sync area.
+                return { state: structuredClone(this.stateValue), media: undefined, recovered: true };
+            }
+            return { state, media: includeMedia ? await mediaStore.snapshot() : undefined };
+        });
+    }
+
+    replaceImportedData(next: AppState, media?: MediaSnapshot): Promise<void> {
+        return exclusive(async ({ wallpaper }) => {
+            checkFolders(next.folders);
+            const stored = await storageGet<Stored>(null);
             const encoded = encodeBookmarks(next.bookmarks);
-            await storageSet({
+            const state = { ...next, recentSearches: fitRecentSearches(next.recentSearches) };
+            const save = (id: string) => storageSet({
                 ...encoded.values,
-                folders: next.folders,
-                settings: syncedSettings(next.settings),
-                recentSearches: fitRecentSearches(next.recentSearches),
-                lastBackupPrompt: next.lastBackupPrompt
+                folders: state.folders,
+                settings: syncedSettings(state.settings),
+                recentSearches: state.recentSearches,
+                lastBackupPrompt: state.lastBackupPrompt,
+                nextBackupReminder: 0,
+                importCommit: id
             });
-            // The backup's wallpaper comes with its media, so it belongs to this device.
-            await localSet({ [WALLPAPER_KEY]: next.settings.wallpaper });
-            // The backup is saved once the write lands; leftover chunks are cleaned up like after any other save.
-            this.stateValue = structuredClone(next);
-            this.stateValue.recentSearches = fitRecentSearches(next.recentSearches);
-            await this.dropStaleBookmarkKeys(encoded.count);
-            this.emit(ALL_CHANGES);
+            if (media) {
+                await changeMedia(wallpaper ?? this.state.settings.wallpaper, next.settings.wallpaper, media, 'import', save);
+            } else {
+                // A data-only restore must not replace this device's wallpaper.
+                state.settings = { ...state.settings, wallpaper: wallpaper ?? this.state.settings.wallpaper };
+                await save(crypto.randomUUID());
+            }
+            await this.cleanChunks(stored, encoded.count);
+            await this.publish(state);
         });
     }
 
     reset(): Promise<void> {
-        return this.serial(async () => {
-            await storageClear();
-            await localClear();
-            this.bookmarkChunks = 0;
-            this.stateValue = initialState();
-            this.emit(ALL_CHANGES);
+        return exclusive(async ({ wallpaper }) => {
+            const state = initialState();
+            await changeMedia(wallpaper ?? this.state.settings.wallpaper, state.settings.wallpaper,
+                { image: null, video: null }, 'reset', storageClear);
+            if (!this.hasSnapshot) await this.cacheBookmarks(state);
+            await this.publish(state);
         });
     }
 
-    /** Runs tasks one after another, so a write always starts from the latest state. */
-    private serial<T>(task: () => Promise<T>): Promise<T> {
-        const run = this.queue.then(task, task);
-        this.queue = run.catch(() => undefined);
-        return run;
+    replaceWallpaper(patch: Partial<WallpaperSettings>, media: MediaSnapshot): Promise<void> {
+        return exclusive(async ({ wallpaper }) => {
+            const previous = wallpaper ?? this.state.settings.wallpaper;
+            const next = sanitizeSettings({ wallpaper: { ...previous, ...patch } }).wallpaper;
+            if (next.value && next.value === previous.value) next.value = next.value.replace(/\d+$/, n => String(Number(n) + 1));
+            await changeMedia(previous, next, media, 'wallpaper');
+            this.publishWallpaper(next);
+        });
     }
 
-    private async read(): Promise<AppState> {
-        const [stored, device] = await Promise.all([
-            storageGet<Record<string, unknown>>(null),
-            localGet<Record<string, unknown>>(WALLPAPER_KEY)
-        ]);
-        this.bookmarkChunks = storedChunkCount(stored);
+    private read(stored: Stored, wallpaper = this.state.settings.wallpaper): AppState {
         const bookmarks = sanitizeBookmarks(decodeBookmarks(stored));
         const synced = isRecord(stored.settings) ? stored.settings : {};
-        const wallpaper = WALLPAPER_KEY in device && device[WALLPAPER_KEY] !== undefined
-            ? device[WALLPAPER_KEY]
-            : await this.adoptSyncedWallpaper(synced.wallpaper);
         return {
             bookmarks,
             folders: normalizeFolders(stored.folders, bookmarks),
             settings: sanitizeSettings({ ...synced, wallpaper }),
             recentSearches: normalizeRecentSearches(stored.recentSearches),
-            lastBackupPrompt: finiteNumber(stored.lastBackupPrompt, 0)
+            lastBackupPrompt: finiteNumber(stored.lastBackupPrompt, 0),
+            nextBackupReminder: finiteNumber(stored.nextBackupReminder, 0)
         };
     }
 
-    /**
-     * Before 3.7.1 the wallpaper settings were synced, so a device may hold
-     * another device's choice. It is taken over once, as this device's own,
-     * only where this device has the media it names; otherwise this device
-     * starts from the built-in scene, keeping the other wallpaper preferences.
-     */
     private async adoptSyncedWallpaper(value: unknown): Promise<WallpaperSettings> {
         const wallpaper = sanitizeSettings({ wallpaper: value }).wallpaper;
         const kind = wallpaper.type === 'video' ? 'video' : wallpaper.type === 'local' ? 'image' : null;
-        const adopted = kind && !await this.hasMedia(kind)
-            ? { ...wallpaper, type: DEFAULT_SETTINGS.wallpaper.type, value: DEFAULT_SETTINGS.wallpaper.value, framing: DEFAULT_SETTINGS.wallpaper.framing }
-            : wallpaper;
-        await localSet({ [WALLPAPER_KEY]: adopted }).catch(() => undefined);
-        return adopted;
+        try {
+            if (kind && !await this.hasMedia(kind)) {
+                Object.assign(wallpaper, { type: 'gradient', value: '', framing: DEFAULT_SETTINGS.wallpaper.framing });
+            }
+            await localSet({ wallpaper });
+        } catch {
+            // Do not persist "missing" after a transient IDB failure. Next open retries.
+            this.warning = '无法读取或迁移本机壁纸，将在下次打开时重试';
+        }
+        return wallpaper;
     }
 
-    /** Several change events (a save and its chunk cleanup) collapse into one reload. */
-    private readonly queueReload = (): void => {
+    /** A complete, session-only copy survives a tab closing, never a browser restart. */
+    private async cacheBookmarks(state: AppState): Promise<void> {
+        this.hasSnapshot = state.bookmarks.length > 0 || state.folders.length > 1;
+        const session = chrome.storage.session;
+        if (!session) return;
+        try {
+            if (this.hasSnapshot) {
+                const lastGoodBookmarks = { bookmarks: state.bookmarks, folders: state.folders };
+                await session.set({ lastGoodBookmarks });
+            } else {
+                await session.remove('lastGoodBookmarks');
+            }
+        } catch {
+            // This tab still holds the complete snapshot; a cache failure cannot undo a committed sync write.
+        }
+    }
+
+    private async publish(next: AppState): Promise<void> {
+        clearTimeout(this.retryTimer);
+        this.warning = '';
+        this.retryCount = 0;
+        const changes = diff(this.stateValue, next);
+        if (changes.includes('bookmarks') || changes.includes('folders')) await this.cacheBookmarks(next);
+        this.stateValue = next;
+        if (changes.length) this.emit(changes);
+    }
+
+    private publishWallpaper(wallpaper: WallpaperSettings): void {
+        if (JSON.stringify(this.state.settings.wallpaper) === JSON.stringify(wallpaper)) return;
+        this.stateValue = { ...this.stateValue, settings: { ...this.state.settings, wallpaper } };
+        this.emit(['settings.wallpaper']);
+    }
+
+    private report(error: unknown): void {
+        const message = error instanceof Error ? error.message : '同步读取失败';
+        if (message !== this.warning) {
+            this.warning = message;
+            this.dispatchEvent(new CustomEvent('warning', { detail: message }));
+        }
+        if (this.retryCount < 3) {
+            clearTimeout(this.retryTimer);
+            this.retryTimer = setTimeout(() => this.queueReload('sync', []), 500 * 2 ** this.retryCount++);
+        }
+    }
+
+    private readonly queueReload = (area: 'sync' | 'local', keys: string[]): void => {
+        if (area === 'local' && keys.length && !keys.includes('wallpaper') && !keys.includes('pendingMedia')) return;
+        this.reloadSync ||= area === 'sync';
         if (this.reloadQueued) return;
         this.reloadQueued = true;
-        void this.serial(async () => {
+        void exclusive(async ({ wallpaper }) => {
+            const full = this.reloadSync;
+            this.reloadSync = this.reloadQueued = false;
+            if (full) await this.publish(this.read(await storageGet(null), wallpaper));
+            else this.publishWallpaper(sanitizeSettings({ wallpaper }).wallpaper);
+        }).catch((error) => {
             this.reloadQueued = false;
-            const next = await this.read();
-            const changes = diff(this.stateValue, next);
-            if (!changes.length) return; // Our own write coming back.
-            this.stateValue = next;
-            this.emit(changes);
-        }).catch(() => undefined);
+            this.report(error);
+        });
     };
 
-    /** A mutator may return `false` to make no change at all. */
     private commit(
         mutator: (draft: AppState) => void | false,
         keys: Array<keyof AppState>,
         changes: StoreChangeKey[] = keys
     ): Promise<void> {
-        return this.serial(async () => {
-            const draft = structuredClone(this.stateValue);
-            if (mutator(draft) === false) return;
-            const values: Record<string, unknown> = {};
-            const deviceValues: Record<string, unknown> = {};
-            let bookmarkChunks: number | null = null;
-            keys.forEach((key) => {
-                if (key === 'settings') {
-                    // The wallpaper section is this device's; the other sections are synced.
-                    const sections = changes.filter((change) => change.startsWith('settings.'));
-                    if (!sections.length || sections.includes('settings.wallpaper')) deviceValues[WALLPAPER_KEY] = draft.settings.wallpaper;
-                    if (!sections.length || sections.some((change) => change !== 'settings.wallpaper')) values.settings = syncedSettings(draft.settings);
-                    return;
-                }
-                if (key !== 'bookmarks') {
+        return exclusive(async ({ wallpaper }) => {
+            if (changes.includes('settings.wallpaper')) {
+                const draft = { ...this.stateValue, settings: { ...this.state.settings, wallpaper: wallpaper ?? this.state.settings.wallpaper } };
+                if (mutator(draft) === false) return;
+                await localSet({ wallpaper: draft.settings.wallpaper });
+                this.publishWallpaper(draft.settings.wallpaper);
+                return;
+            }
+            // The latest values must be read *inside* the shared lock, even if onChanged hasn't fired yet.
+            const stored = await storageGet<Stored>(null);
+            const draft = this.read(stored, wallpaper);
+            if (mutator(draft) === false) {
+                await this.publish(draft);
+                return;
+            }
+            const values: Stored = {};
+            let count: number | undefined;
+            for (const key of keys) {
+                if (key === 'settings') values.settings = syncedSettings(draft.settings);
+                else if (key === 'bookmarks') {
+                    const encoded = encodeBookmarks(draft.bookmarks);
+                    Object.assign(values, encoded.values);
+                    count = encoded.count;
+                } else {
+                    if (key === 'folders') checkFolders(draft.folders);
                     values[key] = draft[key];
-                    return;
                 }
-                const encoded = encodeBookmarks(draft.bookmarks);
-                Object.assign(values, encoded.values);
-                bookmarkChunks = encoded.count;
-            });
+            }
+            for (const key of Object.keys(values)) {
+                if (key.startsWith('bookmarks.')) {
+                    // Chrome can return object properties in a different order.
+                    if (sameChunk(stored[key], values[key])) delete values[key];
+                } else if (JSON.stringify(stored[key]) === JSON.stringify(values[key])) delete values[key];
+            }
             if (Object.keys(values).length) await storageSet(values);
-            if (Object.keys(deviceValues).length) await localSet(deviceValues);
-            this.stateValue = draft;
-            if (bookmarkChunks !== null) await this.dropStaleBookmarkKeys(bookmarkChunks);
-            this.emit(changes);
+            if (count !== undefined) await this.cleanChunks(stored, count);
+            await this.publish(draft);
         });
     }
 
-    /** Stale chunks are harmless to readers, so a failed cleanup never rolls back a save. */
-    private async dropStaleBookmarkKeys(nextCount: number): Promise<void> {
-        const stale = staleBookmarkKeys(this.bookmarkChunks, nextCount);
-        this.bookmarkChunks = nextCount;
-        if (!stale.length) return;
-        try {
-            await storageRemove(stale);
-        } catch {
-            // Retried on the next bookmark save.
-        }
+    private async cleanChunks(stored: Stored, count: number): Promise<void> {
+        const stale = staleBookmarkKeys(stored, count);
+        // Rediscover leftovers from actual keys on every save, even after a failed remove.
+        if (stale.length) await storageRemove(stale).catch(() => undefined);
     }
 
     private emit(changes: StoreChangeKey[]): void {
@@ -341,8 +442,19 @@ export class AppStore extends EventTarget {
     }
 }
 
-/** The local storage key that holds this device's wallpaper settings. */
-const WALLPAPER_KEY = 'wallpaper';
+function sameChunk(old: unknown, next: unknown): boolean {
+    if (!Array.isArray(old) || !Array.isArray(next) || old.length !== next.length) return false;
+    return next.every((bookmark, index) => {
+        const previous = old[index];
+        return isRecord(previous) && Object.keys(previous).length === Object.keys(bookmark).length
+            && Object.keys(bookmark).every(key => previous[key] === bookmark[key]);
+    });
+}
+
+function requireFolder(folders: string[], name: string): string {
+    if (!folders.includes(name)) throw missingFolder();
+    return name;
+}
 
 /** Settings as they are synced: everything but the wallpaper, which stays on its device. */
 function syncedSettings(settings: AppSettings): Omit<AppSettings, 'wallpaper'> {
@@ -388,7 +500,7 @@ function normalizeBookmarkInput(
     if (icon.startsWith('data:') && icon.length > MAX_INLINE_ICON_LENGTH) {
         throw new Error('内嵌图标过大，请改用图标网址');
     }
-    const folder = state.folders.includes(input.folder) ? input.folder : ROOT_FOLDER;
+    const folder = requireFolder(state.folders, input.folder);
     return {
         id,
         url,

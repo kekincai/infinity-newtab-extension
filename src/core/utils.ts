@@ -27,6 +27,15 @@ export function normalizeUrl(value: unknown): string {
     return url && BOOKMARK_PROTOCOLS.has(url.protocol) && url.hostname ? url.href : '';
 }
 
+export function addressFromInput(text: string): string {
+    if (/\s/.test(text)) return '';
+    const url = URL.parse(normalizeUrl(text));
+    if (!url) return '';
+    if (/^[a-z][a-z\d+.-]*:\/\//i.test(text)) return url.href;
+    if (url.username || url.password) return '';
+    return LOCAL_HOST.test(url.hostname) || /\.(?:[a-z]{2,}|xn--[\w-]+)\.?$/i.test(url.hostname) ? url.href : '';
+}
+
 export function sanitizeRemoteUrl(value: unknown, allowImageData = false): string {
     if (typeof value !== 'string') return '';
     if (allowImageData && value.startsWith('data:image/')) return value;
@@ -35,7 +44,7 @@ export function sanitizeRemoteUrl(value: unknown, allowImageData = false): strin
 }
 
 export function cleanText(value: unknown, maxLength: number): string {
-    return typeof value === 'string' ? value.trim().slice(0, maxLength) : '';
+    return typeof value === 'string' ? value.trim().toWellFormed().slice(0, maxLength).replace(/[\uD800-\uDBFF]$/, '') : '';
 }
 
 export function cleanDisplayName(value: unknown): string {
@@ -97,7 +106,7 @@ export function siteLabel(hostname: string): string {
     if (known) return known;
     if (!host.includes('.') || /^[\d.]+$/.test(host) || host.includes(':')) return host;
     const label = domainLabel(host);
-    return BRAND_NAMES[label] ?? label.charAt(0).toUpperCase() + label.slice(1);
+    return Object.hasOwn(BRAND_NAMES, label) ? BRAND_NAMES[label] : label.charAt(0).toUpperCase() + label.slice(1);
 }
 
 /**
@@ -107,11 +116,12 @@ export function siteLabel(hostname: string): string {
  */
 export function knownSiteName(hostname: string): string | null {
     const host = hostname.toLowerCase().replace(/^www\./, '');
-    if (HOST_NAMES[host]) return HOST_NAMES[host];
+    if (Object.hasOwn(HOST_NAMES, host)) return HOST_NAMES[host];
     if (!host.includes('.') || /^[\d.]+$/.test(host) || host.includes(':')) return null;
     const parts = host.split('.');
     if (parts.length - suffixLength(parts) !== 1) return null;
-    return BRAND_NAMES[domainLabel(host)] ?? null;
+    const name = domainLabel(host);
+    return Object.hasOwn(BRAND_NAMES, name) ? BRAND_NAMES[name] : null;
 }
 
 function suffixLength(parts: string[]): number {

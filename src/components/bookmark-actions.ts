@@ -11,7 +11,7 @@ export type BookmarkDialogDetail = { bookmark?: Bookmark; folder?: string; draft
 
 /** Bookmarks outside any folder are stored under the folder name “全部” and shown as their own group, “书签”. */
 export function folderLabel(folder: string): string {
-    return folder === ROOT_FOLDER ? '书签' : folder;
+    return folder === ROOT_FOLDER ? '书签' : folder === '书签' ? '书签（自建）' : folder;
 }
 
 export function findBookmark(id: string): Bookmark | undefined {
@@ -32,14 +32,16 @@ export function bookmarkName(bookmark: Bookmark): string {
 export function interceptExtensionLink(event: MouseEvent, url: string): void {
     if (event.defaultPrevented || new URL(url).protocol !== 'chrome-extension:') return;
     event.preventDefault();
-    void openInNewTab(url);
+    void openInNewTab(url, event.ctrlKey || event.metaKey);
 }
 
-export async function openInNewTab(url: string): Promise<void> {
+export async function openInNewTab(url: string, background = false): Promise<boolean> {
     try {
-        await chrome.tabs.create({ url });
+        await chrome.tabs.create(background ? { url, active: false } : { url });
+        return true;
     } catch (error) {
         notifyError(error);
+        return false;
     }
 }
 
@@ -106,32 +108,27 @@ export async function deleteBookmark(bookmark: Bookmark): Promise<void> {
     if (confirmed) await appStore.deleteBookmark(bookmark.id).catch(notifyError);
 }
 
-export async function createFolder(): Promise<string | null> {
+export async function createFolder(): Promise<void> {
     const name = await promptText('新建文件夹', { label: '名称', placeholder: '例如：工作、娱乐' }, '创建');
-    if (!name) return null;
+    if (!name) return;
     try {
-        if (await appStore.addFolder(name)) return name;
+        if (await appStore.addFolder(name)) return;
         notifyError(new Error(`已经有名为“${name}”的文件夹`));
     } catch (error) { notifyError(error); }
-    return null;
 }
 
-/** `follow` runs before the store re-renders so an open view can move with the rename (and back on failure). */
-export async function renameFolder(folder: string, follow: (name: string) => void = () => undefined): Promise<void> {
+export async function renameFolder(folder: string): Promise<void> {
     const name = await promptText('重命名文件夹', { label: '名称', value: folder });
     if (!name || name === folder) return;
-    follow(name);
     try {
         if (await appStore.renameFolder(folder, name)) return;
-        follow(folder);
         notifyError(new Error(`已经有名为“${name}”的文件夹`));
     } catch (error) {
-        follow(folder);
         notifyError(error);
     }
 }
 
-export async function deleteFolder(folder: string): Promise<boolean> {
+export async function deleteFolder(folder: string): Promise<void> {
     const count = bookmarksIn(folder).length;
     const confirmed = await confirmAction({
         title: `删除文件夹“${folder}”？`,
@@ -139,12 +136,5 @@ export async function deleteFolder(folder: string): Promise<boolean> {
         confirmText: '删除',
         danger: true
     });
-    if (!confirmed) return false;
-    try {
-        await appStore.deleteFolder(folder);
-        return true;
-    } catch (error) {
-        notifyError(error);
-        return false;
-    }
+    if (confirmed) await appStore.deleteFolder(folder).catch(notifyError);
 }

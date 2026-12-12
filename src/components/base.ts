@@ -5,7 +5,7 @@ export abstract class StoreElement extends HTMLElement {
     private readonly onStoreChange = (event: Event) => {
         const changes = (event as CustomEvent<{ changes?: StoreChangeKey[] }>).detail?.changes;
         if (this.observedChanges && changes && !changes.some((change) => this.observedChanges?.includes(change))) return;
-        this.handleStoreChange();
+        this.handleStoreChange(changes);
     };
 
     connectedCallback(): void {
@@ -17,7 +17,7 @@ export abstract class StoreElement extends HTMLElement {
         appStore.removeEventListener('change', this.onStoreChange);
     }
 
-    protected handleStoreChange(): void {
+    protected handleStoreChange(_changes?: StoreChangeKey[]): void {
         this.render();
     }
 

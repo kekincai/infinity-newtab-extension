@@ -110,9 +110,10 @@ export class HdrRimLayer {
     private rims: GlassRim[] = [];
     private pointer = { x: -1e4, y: -1e4 };
     private initializing = false;
+    private enabled = false;
     private drawFrame = 0;
     private stopWatchingDisplay: (() => void) | null = null;
-    private readonly classObserver = new MutationObserver(() => this.syncVisibility());
+    private readonly classObserver = new MutationObserver(() => this.onDisplayChange());
     /** Uniform data for one frame, reused while the pointer moves instead of allocated per frame. */
     private readonly frameData = new Float32Array(FRAME_FLOATS);
     private readonly rimData = new Float32Array(MAX_RIMS * RIM_FLOATS);
@@ -132,8 +133,7 @@ export class HdrRimLayer {
         this.classObserver.observe(document.body, { attributeFilter: ['class'] });
         this.stopWatchingDisplay = onHdrDisplayChange(this.onDisplayChange);
         window.addEventListener('resize', this.onResize);
-        this.onResize();
-        void this.initialize();
+        this.onDisplayChange();
     }
 
     disconnect(): void {
@@ -141,14 +141,25 @@ export class HdrRimLayer {
         this.stopWatchingDisplay?.();
         this.stopWatchingDisplay = null;
         window.removeEventListener('resize', this.onResize);
+        this.enabled = false;
+        this.release();
+    }
+
+    private release(): void {
         cancelAnimationFrame(this.drawFrame);
         this.drawFrame = 0;
+        this.context?.unconfigure?.();
         this.device?.destroy?.();
+        this.context = this.frameBuffer = this.rimBuffer = this.pipeline = this.bindGroup = null;
+        this.rims = [];
+        this.canvas.dataset.hdrCount = '0';
+        this.canvas.dataset.hdrRenderer = 'disabled';
         this.device = null;
         this.canvas.classList.remove('is-visible');
     }
 
     update(rims: GlassRim[], pointer: { x: number; y: number }): void {
+        if (!rims.length && !this.rims.length && this.canvas.dataset.hdrCount === '0') return;
         this.rims = rims.slice(0, MAX_RIMS);
         this.pointer = pointer;
         this.canvas.dataset.hdrCount = String(this.rims.length);
@@ -159,11 +170,16 @@ export class HdrRimLayer {
     }
 
     private readonly onDisplayChange = (): void => {
-        if (isHdrDisplay()) void this.initialize();
-        this.syncVisibility();
+        const enabled = isHdrDisplay() && document.body.classList.contains('hdr-highlights');
+        if (this.enabled === enabled) return;
+        this.enabled = enabled;
+        if (!enabled) return this.release();
+        this.onResize();
+        void this.initialize();
     };
 
     private readonly onResize = (): void => {
+        if (!this.enabled) return;
         const ratio = Math.max(1, window.devicePixelRatio || 1);
         const scale = Math.min(ratio, Math.sqrt(MAX_PIXELS / Math.max(1, innerWidth * innerHeight)));
         this.canvas.width = Math.max(1, Math.round(innerWidth * scale));
@@ -172,20 +188,23 @@ export class HdrRimLayer {
     };
 
     private async initialize(): Promise<void> {
-        if (this.device || this.initializing || !isHdrDisplay()) return;
+        if (this.device || this.initializing || !this.enabled) return;
         if (!('gpu' in navigator)) {
             this.canvas.dataset.hdrRenderer = 'unavailable';
             return;
         }
         this.initializing = true;
+        let pending: any;
         try {
             const gpu = (navigator as Navigator & { gpu?: any }).gpu;
             const adapter = await gpu?.requestAdapter();
+            if (!this.enabled) return;
             if (!adapter) {
                 this.canvas.dataset.hdrRenderer = 'unavailable';
                 return;
             }
-            const device = await adapter.requestDevice();
+            const device = pending = await adapter.requestDevice();
+            if (!this.enabled) return;
             const context = this.canvas.getContext('webgpu') as any;
             if (!context) {
                 this.canvas.dataset.hdrRenderer = 'unavailable';
@@ -219,6 +238,7 @@ export class HdrRimLayer {
                 ]
             });
             this.device = device;
+            pending = null;
             this.context = context;
             this.pipeline = pipeline;
             this.frameBuffer = frameBuffer;
@@ -236,6 +256,7 @@ export class HdrRimLayer {
         } catch {
             this.canvas.dataset.hdrRenderer = 'unavailable';
         } finally {
+            pending?.destroy?.();
             this.initializing = false;
         }
     }
@@ -286,7 +307,7 @@ export class HdrRimLayer {
         });
         pass.setPipeline(this.pipeline);
         pass.setBindGroup(0, this.bindGroup);
-        pass.draw(3);
+        if (this.rims.length) pass.draw(3);
         pass.end();
         this.device.queue.submit([encoder.finish()]);
     }

@@ -1,7 +1,7 @@
-import { loadRecentSites, siteKey } from '../core/history';
+import { historyChanges, invalidateHistory, loadRecentSites, siteKey } from '../core/history';
 import { appStore } from '../core/store';
 import type { Bookmark, RecentSite, SearchEngineKey } from '../core/types';
-import { escapeHtml, normalizeUrl } from '../core/utils';
+import { addressFromInput, escapeHtml } from '../core/utils';
 import { ROOT_FOLDER, bookmarkName, folderLabel, openInNewTab } from './bookmark-actions';
 import { StoreElement } from './base';
 import { ICONS } from './icons';
@@ -35,7 +35,7 @@ type Row =
  * recent searches drop down under it, with a web search for anything else.
  */
 export class SearchBox extends StoreElement {
-    protected readonly observedChanges = ['settings.layout'] as const;
+    protected readonly observedChanges = ['settings.layout', 'bookmarks', 'folders', 'recentSearches'] as const;
     private engine: SearchEngineKey = 'google';
     private rows: Row[] = [];
     private selected = 0;
@@ -43,10 +43,38 @@ export class SearchBox extends StoreElement {
     /** Shown by the keyboard shortcut while the setting keeps the field hidden. */
     private summoned = false;
 
+    private scan = 0;
+    private showRecent = false;
+
+    connectedCallback(): void {
+        historyChanges.addEventListener('clear', this.clearHistory);
+        super.connectedCallback();
+    }
+
+    disconnectedCallback(): void {
+        super.disconnectedCallback();
+        historyChanges.removeEventListener('clear', this.clearHistory);
+        ++this.scan;
+    }
+
+    private readonly clearHistory = (): void => {
+        ++this.scan;
+        this.sites = [];
+        this.renderResults(true);
+        if (this.hasFocus && this.showRecent) void this.loadSites();
+    };
+
     protected render(): void {
         const { showSearch } = appStore.state.settings.layout;
         this.hidden = !showSearch && !this.summoned;
-        if (this.querySelector('.search-field')) return;
+        const changed = this.showRecent !== appStore.state.settings.layout.showRecent;
+        this.showRecent = appStore.state.settings.layout.showRecent;
+        if (changed && !this.showRecent) invalidateHistory();
+        if (this.querySelector('.search-field')) {
+            this.renderResults(true);
+            if (changed && this.hasFocus && this.showRecent) void this.loadSites();
+            return;
+        }
         this.innerHTML = `
             <search class="search-box">
                 <label class="glass search-field" data-glass>
@@ -135,17 +163,19 @@ export class SearchBox extends StoreElement {
     /** Frequent sites join the suggestions once history has been read; without history access they simply stay out. */
     private async loadSites(): Promise<void> {
         try {
-            this.sites = await loadRecentSites();
+            const token = ++this.scan;
+            const sites = await loadRecentSites();
+            if (token !== this.scan || !this.showRecent) return;
+            this.sites = sites;
         } catch {
             return;
         }
-        if (this.hasFocus) this.renderResults();
+        this.renderResults(true);
     }
 
     private async forget(query: string): Promise<void> {
         try {
             await appStore.removeRecentSearch(query);
-            this.renderResults();
         } catch (error) {
             notifyError(error);
         }
@@ -196,10 +226,8 @@ export class SearchBox extends StoreElement {
             return rows;
         }
 
-        if (looksLikeUrl(raw)) {
-            const url = normalizeUrl(raw);
-            if (url) rows.push({ kind: 'url', title: hostOf(url) || url, subtitle: url, url });
-        }
+        const url = addressFromInput(raw);
+        if (url) rows.push({ kind: 'url', title: hostOf(url) || url, subtitle: url, url });
         const bookmarks = appStore.state.bookmarks
             .map((bookmark) => ({ bookmark, score: matchScore(query, bookmarkName(bookmark), bookmark.url) }))
             .filter((item) => item.score > 0)
@@ -227,9 +255,15 @@ export class SearchBox extends StoreElement {
         return rows;
     }
 
-    private renderResults(): void {
+    private renderResults(preserve = false): void {
         if (!this.hasFocus) return;
+        const previous = this.rows[this.selected];
         this.rows = this.buildRows();
+        if (preserve && previous) {
+            const key = (row: Row) => row.kind === 'bookmark' ? String(row.bookmark.id) : 'url' in row ? row.url : row.query;
+            const index = this.rows.findIndex(row => row.kind === previous.kind && key(row) === key(previous));
+            this.selected = Math.max(0, index);
+        }
         this.selected = Math.min(this.selected, Math.max(0, this.rows.length - 1));
         // Each kind of result is a named group of options; the delete button is for the pointer (Shift+Delete for the keyboard).
         this.results.innerHTML = [...Map.groupBy(this.rows.entries(), ([, row]) => row.kind)].map(([kind, entries]) => `
@@ -244,7 +278,6 @@ export class SearchBox extends StoreElement {
             </div>`).join('');
         this.results.hidden = !this.rows.length;
         this.input.setAttribute('aria-expanded', String(!this.results.hidden));
-        this.classList.toggle('is-open', !this.results.hidden);
         bindSiteIcons(this.results);
         this.syncEngine();
         this.select(this.selected);
@@ -252,7 +285,8 @@ export class SearchBox extends StoreElement {
 
     private closeResults(): void {
         this.results.hidden = true;
-        this.classList.remove('is-open');
+        this.results.replaceChildren();
+        this.rows = [];
         this.input.setAttribute('aria-expanded', 'false');
         this.input.removeAttribute('aria-activedescendant');
         this.querySelector('.ghost-typed')!.textContent = '';
@@ -294,23 +328,24 @@ export class SearchBox extends StoreElement {
             void this.search(row.query, background);
             return;
         }
-        this.go(row.url, background || appStore.state.settings.layout.openInNewTab || new URL(row.url).protocol === 'chrome-extension:');
+        void this.go(row.url, background, appStore.state.settings.layout.openInNewTab || new URL(row.url).protocol === 'chrome-extension:');
     }
 
     /** ⌘/Ctrl+Enter or ⌘/Ctrl-click opens the result in a background tab and keeps this page. */
-    private go(url: string, newTab: boolean): void {
-        if (!newTab) {
+    private async go(url: string, background: boolean, newTab = false): Promise<void> {
+        if (!background && !newTab) {
             window.location.href = url;
             return;
         }
-        void openInNewTab(url);
+        const input = this.input.value;
+        if (!await openInNewTab(url, background) || this.input.value !== input) return;
         this.input.value = '';
         this.input.blur();
     }
 
     /** A failed save of the recent search never stops the search itself. */
-    private async search(query: string, newTab = false): Promise<void> {
-        const target = `${ENGINES[this.engine].url}${encodeURIComponent(query)}`;
+    private async search(query: string, background = false): Promise<void> {
+        const target = `${ENGINES[this.engine].url}${encodeURIComponent(query.toWellFormed())}`;
         if (appStore.state.settings.layout.saveSearches) {
             try {
                 await appStore.saveRecentSearch(query);
@@ -318,7 +353,7 @@ export class SearchBox extends StoreElement {
                 // Searching matters more than remembering the search.
             }
         }
-        this.go(target, newTab);
+        await this.go(target, background);
     }
 
     private cycleEngine(step: number): void {
@@ -335,7 +370,7 @@ export class SearchBox extends StoreElement {
 }
 
 function siteRow(site: RecentSite): Row {
-    return { kind: 'site', title: site.title, subtitle: `${site.host} · 近 30 天 ${site.count} 次`, url: site.url };
+    return { kind: 'site', title: site.title, subtitle: `${site.host} · 近期常访问`, url: site.url };
 }
 
 function rowIcon(row: Row): string {
@@ -353,12 +388,4 @@ function matchScore(query: string, name: string, url: string): number {
     if (host.startsWith(query) || title.startsWith(query)) return 3;
     if (host.includes(query) || title.includes(query)) return 2;
     return url.toLowerCase().includes(query) ? 1 : 0;
-}
-
-function looksLikeUrl(value: string): boolean {
-    if (/\s/.test(value)) return false;
-    return /^[a-z][a-z\d+.-]*:\/\//i.test(value)
-        || /^localhost(:\d+)?(\/|$)/i.test(value)
-        || /^\d{1,3}(\.\d{1,3}){3}(:\d+)?(\/\S*)?$/.test(value)
-        || /^[\w-]+(\.[\w-]+)*\.[a-z]{2,}(:\d+)?(\/\S*)?$/i.test(value);
 }

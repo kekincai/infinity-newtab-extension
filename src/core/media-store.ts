@@ -1,6 +1,3 @@
-import { dataUrlToBlob, isRecord } from './backup';
-import type { LocalMediaBackup } from './types';
-
 export type MediaKind = 'image' | 'video';
 /** The stored media at one moment, to put back if a later step fails. */
 export type MediaSnapshot = Record<MediaKind, Blob | null>;
@@ -21,59 +18,52 @@ class MediaStore {
         });
     }
 
-    async set(kind: MediaKind, value: Blob): Promise<void> {
-        await this.write((store) => store.put(value, kind), '无法保存本地壁纸', '本地壁纸存储已中止');
-    }
-
-    async clear(kind: MediaKind): Promise<void> {
-        await this.write((store) => store.delete(kind), '无法删除本地壁纸', '本地壁纸删除已中止');
-    }
-
-    async clearAll(): Promise<void> {
-        await Promise.all(KINDS.map((kind) => this.clear(kind)));
-    }
-
     async snapshot(): Promise<MediaSnapshot> {
         const [image, video] = await Promise.all(KINDS.map((kind) => this.get(kind)));
         return { image, video };
     }
 
-    async restore(snapshot: MediaSnapshot): Promise<void> {
-        for (const kind of KINDS) {
-            const blob = snapshot[kind];
-            if (blob) await this.set(kind, blob);
-            else await this.clear(kind);
-        }
+    /** Both slots and their undo record change in one IndexedDB transaction. */
+    async swap(id: string, next: MediaSnapshot): Promise<void> {
+        const previous = await this.snapshot();
+        await this.write((store) => {
+            store.put({ id, previous }, 'undo');
+            for (const kind of KINDS) {
+                if (next[kind]) store.put(next[kind], kind);
+                else store.delete(kind);
+            }
+        });
     }
 
-    async export(): Promise<LocalMediaBackup> {
-        const { image, video } = await this.snapshot();
-        return {
-            image: image ? await blobToDataUrl(image) : null,
-            video: video ? await blobToDataUrl(video) : null
-        };
+    async finish(id: string, rollback: boolean): Promise<void> {
+        await this.write((store) => {
+            const request = store.get('undo');
+            request.onsuccess = () => {
+                const undo = request.result;
+                if (undo?.id !== id) return;
+                if (rollback) {
+                    for (const kind of KINDS) {
+                        if (undo.previous[kind]) store.put(undo.previous[kind], kind);
+                        else store.delete(kind);
+                    }
+                }
+                store.delete('undo');
+            };
+        });
     }
 
-    async import(value: unknown): Promise<void> {
-        if (!isRecord(value)) {
-            await this.clearAll();
-            return;
-        }
-        for (const kind of KINDS) {
-            const blob = dataUrlToBlob(value[kind]);
-            if (blob) await this.set(kind, blob);
-            else await this.clear(kind);
-        }
-    }
-
-    private async write(run: (store: IDBObjectStore) => void, failed: string, aborted: string): Promise<void> {
+    private async write(run: (store: IDBObjectStore) => void): Promise<void> {
         const database = await this.open();
         await new Promise<void>((resolve, reject) => {
             const transaction = database.transaction(STORE, 'readwrite');
-            run(transaction.objectStore(STORE));
+            try {
+                run(transaction.objectStore(STORE));
+            } catch (error) {
+                transaction.abort();
+                reject(error);
+            }
             transaction.oncomplete = () => resolve();
-            transaction.onerror = () => reject(transaction.error ?? new Error(failed));
-            transaction.onabort = () => reject(transaction.error ?? new Error(aborted));
+            transaction.onabort = () => reject(transaction.error ?? new Error('本地壁纸存储已中止'));
         });
     }
 
@@ -100,7 +90,7 @@ class MediaStore {
     }
 }
 
-function blobToDataUrl(blob: Blob): Promise<string> {
+export function blobToDataUrl(blob: Blob): Promise<string> {
     return new Promise((resolve, reject) => {
         const reader = new FileReader();
         reader.onload = () => resolve(String(reader.result));

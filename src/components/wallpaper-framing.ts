@@ -19,7 +19,6 @@ const STRETCH_UNDER = Math.log(1 / 0.75);
 const STIFFNESS = 260;
 const DAMPING = 30;
 
-export const DEFAULT_FRAMING: WallpaperFraming = { scale: 1, x: 0.5, y: 0.5 };
 
 type View = { scale: number; x: number; y: number };
 type Box = { left: number; top: number; width: number; height: number };
@@ -225,8 +224,8 @@ export class WallpaperFramer {
         this.interacting = false;
         const minimum = this.minScale();
         let scale = clamp(this.view.scale, minimum, MAX_SCALE);
-        if (Math.abs(scale - 1) < SNAP) scale = 1;
-        else if (scale / minimum - 1 < SNAP) scale = minimum;
+        if (scale / minimum - 1 < SNAP && scale - minimum < Math.abs(scale - 1)) scale = minimum;
+        else if (Math.abs(scale - 1) < SNAP) scale = 1;
         this.settleTo(this.clamped(this.zoomedAbout(this.view, scale, this.focus)));
     };
 
@@ -434,5 +433,5 @@ function release(shown: number, limit: number): number {
 /** Pointer events on controls, text and bookmarks keep their own meaning. */
 function isControl(target: EventTarget | null): boolean {
     return target instanceof Element
-        && Boolean(target.closest('a, button, input, label, select, textarea, [data-glass], bookmark-index, search-box, status-strip, dashboard-header, backup-toast, settings-panel, bookmark-dialog, .context-menu, .modal-backdrop'));
+        && Boolean(target.closest('a, button, input, label, select, textarea, [data-glass], bookmark-index, search-box, status-strip, dashboard-header, backup-toast, settings-panel, bookmark-dialog, .context-menu'));
 }

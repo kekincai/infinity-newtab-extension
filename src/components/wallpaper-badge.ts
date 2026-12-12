@@ -23,7 +23,7 @@ export class WallpaperBadge extends HTMLElement {
     };
 
     /** Updates in place so a keyboard user keeps focus on the pause button. */
-    private update({ animated, paused }: WallpaperState): void {
+    private update({ animated, paused, reason }: WallpaperState): void {
         if (!this.querySelector('.wallpaper-pause')) {
             this.innerHTML = '<button class="glass round-button wallpaper-pause" type="button" data-glass></button>';
         }
@@ -31,7 +31,10 @@ export class WallpaperBadge extends HTMLElement {
         this.hidden = !animated;
         // A toggle keeps one name; whether it is on is what aria-pressed says. Only the tooltip and icon follow the action.
         button.setAttribute('aria-label', '暂停动态壁纸');
-        button.title = paused ? '播放动态壁纸' : '暂停动态壁纸';
+        button.disabled = Boolean(reason);
+        button.title = reason || (paused ? '播放动态壁纸' : '暂停动态壁纸');
+        button.setAttribute('aria-description', reason);
+        if (button.getAttribute('aria-pressed') === String(paused)) return;
         button.setAttribute('aria-pressed', String(paused));
         button.innerHTML = paused ? ICONS.play : ICONS.pause;
     }

@@ -1,5 +1,5 @@
 import { DEFAULT_SETTINGS } from './backup';
-import { mediaStore, type MediaKind } from './media-store';
+import { type MediaKind } from './media-store';
 import { appStore } from './store';
 import type { ResolvedTheme, WallpaperSettings } from './types';
 
@@ -18,7 +18,7 @@ const LIGHT_THRESHOLD = 0.58;
 export async function useOnlineWallpaper(): Promise<void> {
     let blob: Blob;
     try {
-        // No cookies and no referrer: the picture service learns nothing about the extension or the user.
+        // Avoid sending cookies or a referring page to the picture service.
         const response = await fetch(`${ONLINE_WALLPAPER}?t=${Date.now()}`, {
             cache: 'no-store',
             credentials: 'omit',
@@ -26,14 +26,30 @@ export async function useOnlineWallpaper(): Promise<void> {
             signal: AbortSignal.timeout(ONLINE_TIMEOUT_MS)
         });
         if (!response.ok) throw new Error(`在线壁纸服务暂时不可用（${response.status}）`);
-        if (Number(response.headers.get('content-length')) > MAX_ONLINE_BYTES) throw new Error('在线壁纸过大，已放弃下载');
-        blob = await response.blob();
+        if (Number(response.headers.get('content-length')) > MAX_ONLINE_BYTES) {
+            await response.body?.cancel();
+            throw new Error('在线壁纸过大，已放弃下载');
+        }
+        const reader = response.body?.getReader();
+        if (!reader) throw new Error('在线壁纸为空');
+        const parts: BlobPart[] = [];
+        let bytes = 0;
+        while (true) {
+            const { value, done } = await reader.read();
+            if (done) break;
+            bytes += value.byteLength;
+            if (bytes > MAX_ONLINE_BYTES) {
+                await reader.cancel();
+                throw new Error('在线壁纸过大，已放弃下载');
+            }
+            parts.push(value);
+        }
+        blob = new Blob(parts, { type: response.headers.get('content-type') ?? '' });
     } catch (error) {
         if (error instanceof DOMException && error.name === 'TimeoutError') throw new Error('在线壁纸服务响应超时，请稍后再试');
         if (error instanceof TypeError) throw new Error('无法连接在线壁纸服务，请检查网络');
         throw error;
     }
-    if (blob.size > MAX_ONLINE_BYTES) throw new Error('在线壁纸过大，已放弃下载');
     if (!blob.type.startsWith('image/')) throw new Error('在线壁纸服务返回的不是图片');
     await validateLocalMedia(blob, 'image');
     await storeWallpaper(blob, 'image', 'online');
@@ -65,8 +81,7 @@ export async function useLocalWallpaper(file: File): Promise<void> {
 
 export async function resetWallpaper(): Promise<void> {
     const { type, value, blur, overlay, framing } = DEFAULT_SETTINGS.wallpaper;
-    await appStore.updateSettings('wallpaper', { type, value, blur, overlay, framing });
-    await mediaStore.clearAll();
+    await appStore.replaceWallpaper({ type, value, blur, overlay, framing }, { image: null, video: null });
 }
 
 export function wallpaperLabel(wallpaper: WallpaperSettings): string {
@@ -75,31 +90,14 @@ export function wallpaperLabel(wallpaper: WallpaperSettings): string {
     return 'Twilight Bay';
 }
 
-/**
- * Saves the media first and rolls it back if the settings write fails. Once the
- * new wallpaper is in use the other kind is dropped, so an old video does not
- * linger in local storage and in every backup.
- */
+let lastVersion = 0;
 async function storeWallpaper(blob: Blob, kind: MediaKind, source: 'local' | 'online'): Promise<void> {
-    const previous = await mediaStore.get(kind);
-    await mediaStore.set(kind, blob);
-    try {
-        await appStore.updateSettings('wallpaper', {
-            type: kind === 'video' ? 'video' : 'local',
-            value: `${source}-${Date.now()}`,
-            // A new picture starts at the default framing; the old one's crop would be meaningless.
-            framing: DEFAULT_SETTINGS.wallpaper.framing
-        });
-    } catch (error) {
-        try {
-            if (previous) await mediaStore.set(kind, previous);
-            else await mediaStore.clear(kind);
-        } catch (rollbackError) {
-            throw new Error(`${errorMessage(error)}；恢复原背景也失败：${errorMessage(rollbackError)}`, { cause: error });
-        }
-        throw error;
-    }
-    await mediaStore.clear(kind === 'video' ? 'image' : 'video').catch(() => undefined);
+    lastVersion = Math.max(Date.now(), lastVersion + 1);
+    await appStore.replaceWallpaper({
+        type: kind === 'video' ? 'video' : 'local',
+        value: `${source}-${lastVersion}`,
+        framing: DEFAULT_SETTINGS.wallpaper.framing
+    }, { image: kind === 'image' ? blob : null, video: kind === 'video' ? blob : null });
 }
 
 /**
@@ -249,8 +247,4 @@ async function waitForVideo(video: HTMLVideoElement): Promise<void> {
     } finally {
         done.abort();
     }
-}
-
-function errorMessage(error: unknown): string {
-    return error instanceof Error ? error.message : '操作失败';
 }

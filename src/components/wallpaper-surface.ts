@@ -1,3 +1,4 @@
+import { exclusive } from '../core/coordinator';
 import { mediaStore } from '../core/media-store';
 import { appStore } from '../core/store';
 import type { ResolvedTheme } from '../core/types';
@@ -6,7 +7,7 @@ import { StoreElement } from './base';
 import { notifyError } from './ui-layer';
 import { WallpaperFramer, sameFraming } from './wallpaper-framing';
 
-export type WallpaperState = { animated: boolean; paused: boolean };
+export type WallpaperState = { animated: boolean; paused: boolean; reason: string };
 
 type BatteryManager = EventTarget & { charging: boolean };
 type Size = { width: number; height: number };
@@ -35,8 +36,7 @@ export class WallpaperSurface extends StoreElement {
     private readonly framer = new WallpaperFramer(this, {
         save: (framing) => {
             if (sameFraming(framing, appStore.state.settings.wallpaper.framing)) return;
-            // A refused write (the sync quota) is reported; the picture keeps its new framing on screen.
-            void appStore.updateSettings('wallpaper', { framing }).catch(notifyError);
+            void appStore.updateSettings('wallpaper', { framing }).catch(error => { this.restorePreview(); notifyError(error); });
         },
         coverage: (share) => {
             this.coverage = share;
@@ -56,6 +56,7 @@ export class WallpaperSurface extends StoreElement {
         window.addEventListener('resize', this.onResize);
         document.addEventListener('visibilitychange', this.syncPlayback);
         void navigator.getBattery?.().then((battery) => {
+            if (!this.isConnected) return;
             this.battery = battery as unknown as BatteryManager;
             this.battery.addEventListener?.('chargingchange', this.syncPlayback);
             this.syncPlayback();
@@ -68,18 +69,28 @@ export class WallpaperSurface extends StoreElement {
         window.removeEventListener('resize', this.onResize);
         document.removeEventListener('visibilitychange', this.syncPlayback);
         this.battery?.removeEventListener?.('chargingchange', this.syncPlayback);
+        ++this.renderToken;
+        this.appliedMediaKey = this.pendingMediaKey = this.failedMediaKey = '';
+        this.querySelectorAll('video').forEach(video => this.disposeVideo(video));
         this.releaseObjectUrl();
     }
 
     get state(): WallpaperState {
-        const { type } = appStore.state.settings.wallpaper;
-        return { animated: type === 'gradient' || type === 'video', paused: this.userPaused };
+        const { pauseOnBattery, pauseWhenHidden } = appStore.state.settings.wallpaper;
+        const reason = pauseOnBattery && this.battery && !this.battery.charging ? '使用电池时已暂停'
+            : pauseWhenHidden && document.hidden ? '标签页不可见时已暂停' : '';
+        return { animated: !this.appliedMediaKey.startsWith('local:'), paused: Boolean(reason) || this.userPaused, reason };
     }
 
     togglePaused(): void {
+        if (this.state.reason) return;
         this.userPaused = !this.userPaused;
         this.syncPlayback();
-        this.reportState();
+    }
+
+    restorePreview(): void {
+        this.endPreview();
+        this.render();
     }
 
     protected render(): void {
@@ -95,9 +106,14 @@ export class WallpaperSurface extends StoreElement {
         }
         this.syncPlayback();
         const mediaKey = `${wallpaper.type}:${wallpaper.value}`;
-        if (mediaKey === this.appliedMediaKey || mediaKey === this.pendingMediaKey || mediaKey === this.failedMediaKey) return;
+        if (mediaKey === this.pendingMediaKey) return;
+        ++this.renderToken;
+        this.pendingMediaKey = '';
+        if (mediaKey === this.failedMediaKey) return;
+        this.failedMediaKey = '';
+        if (mediaKey === this.appliedMediaKey) return;
         this.pendingMediaKey = mediaKey;
-        void this.applyMedia(++this.renderToken, mediaKey);
+        void this.applyMedia(this.renderToken, mediaKey);
     }
 
     /**
@@ -165,16 +181,19 @@ export class WallpaperSurface extends StoreElement {
     }
 
     private readonly syncPlayback = (): void => {
-        const { type, pauseOnBattery, pauseWhenHidden, sound } = appStore.state.settings.wallpaper;
-        const paused = this.userPaused
-            || (pauseWhenHidden && document.visibilityState === 'hidden')
-            || (pauseOnBattery && this.battery !== null && !this.battery.charging);
+        const { paused } = this.state;
         this.classList.toggle('is-paused', paused);
-        const video = this.querySelector<HTMLVideoElement>('.wallpaper-media video');
-        if (!video || type !== 'video') return;
-        applySound(video, sound);
+        this.reportState();
+        const video = this.querySelector<HTMLVideoElement>('.wallpaper-media video:not([data-loading])');
+        if (!video) return;
+        applySound(video, appStore.state.settings.wallpaper.sound);
         if (paused) video.pause();
-        else if (video.paused) void video.play().catch(() => undefined);
+        else if (video.paused) void video.play().catch(error => {
+            if (!this.contains(video) || this.state.paused || error?.name === 'AbortError') return;
+            this.userPaused = true;
+            this.syncPlayback();
+            this.reportError(error);
+        });
     };
 
     private async applyMedia(token: number, mediaKey: string): Promise<void> {
@@ -186,7 +205,7 @@ export class WallpaperSurface extends StoreElement {
         let tone: ResolvedTheme = 'dark';
         try {
             if (wallpaper.type === 'video') {
-                const blob = await mediaStore.get('video');
+                const blob = await exclusive(() => mediaStore.get('video'));
                 // A newer wallpaper was chosen while this one was being read.
                 if (token !== this.renderToken) return;
                 if (!blob) throw new Error('找不到已保存的视频背景');
@@ -198,10 +217,12 @@ export class WallpaperSurface extends StoreElement {
                 candidateVideo.muted = true;
                 candidateVideo.defaultMuted = true;
                 candidateVideo.playsInline = true;
+                candidateVideo.dataset.loading = '';
                 candidateVideo.style.visibility = 'hidden';
                 host.appendChild(candidateVideo);
                 await candidateVideo.play();
                 if (token !== this.renderToken) return;
+                delete candidateVideo.dataset.loading;
                 candidateVideo.style.removeProperty('visibility');
                 const video = candidateVideo;
                 const pixels = samplePixels(video);
@@ -211,7 +232,7 @@ export class WallpaperSurface extends StoreElement {
                 candidateUrl = '';
                 candidateVideo = null;
             } else if (wallpaper.type === 'local') {
-                const blob = await mediaStore.get('image');
+                const blob = await exclusive(() => mediaStore.get('image'));
                 if (token !== this.renderToken) return;
                 if (!blob) throw new Error('找不到已保存的图片背景');
                 candidateUrl = URL.createObjectURL(blob);
@@ -232,19 +253,28 @@ export class WallpaperSurface extends StoreElement {
             }
             this.appliedMediaKey = mediaKey;
             this.failedMediaKey = '';
+            this.userPaused = false;
             this.syncPlayback();
-            this.reportState();
             this.pictureTone = tone;
             this.reportTone();
         } catch (error) {
             if (token === this.renderToken) {
+                if (!this.appliedMediaKey) {
+                    this.commitMedia(host, null, '', '');
+                    host.innerHTML = SCENE;
+                    this.appliedMediaKey = 'gradient:';
+                    this.pictureTone = 'dark';
+                    this.setPicture(SCENE_SIZE, SCENE_BACKDROP);
+                    this.reportTone();
+                }
+                this.syncPlayback();
                 this.failedMediaKey = mediaKey;
                 this.reportError(error);
             }
         } finally {
             if (candidateVideo) this.disposeVideo(candidateVideo);
             if (candidateUrl) URL.revokeObjectURL(candidateUrl);
-            if (this.pendingMediaKey === mediaKey) this.pendingMediaKey = '';
+            if (this.renderToken === token) this.pendingMediaKey = '';
         }
     }
 

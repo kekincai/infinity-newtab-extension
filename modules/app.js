@@ -29,6 +29,14 @@
     if (url && !hasScheme && LOCAL_HOST.test(url.hostname)) url = URL.parse(`http://${text}`);
     return url && BOOKMARK_PROTOCOLS.has(url.protocol) && url.hostname ? url.href : "";
   }
+  function addressFromInput(text) {
+    if (/\s/.test(text)) return "";
+    const url = URL.parse(normalizeUrl(text));
+    if (!url) return "";
+    if (/^[a-z][a-z\d+.-]*:\/\//i.test(text)) return url.href;
+    if (url.username || url.password) return "";
+    return LOCAL_HOST.test(url.hostname) || /\.(?:[a-z]{2,}|xn--[\w-]+)\.?$/i.test(url.hostname) ? url.href : "";
+  }
   function sanitizeRemoteUrl(value, allowImageData = false) {
     if (typeof value !== "string") return "";
     if (allowImageData && value.startsWith("data:image/")) return value;
@@ -36,7 +44,7 @@
     return url?.protocol === "https:" ? url.href : "";
   }
   function cleanText(value, maxLength) {
-    return typeof value === "string" ? value.trim().slice(0, maxLength) : "";
+    return typeof value === "string" ? value.trim().toWellFormed().slice(0, maxLength).replace(/[\uD800-\uDBFF]$/, "") : "";
   }
   function cleanDisplayName(value) {
     return cleanText(value, 160).replace(/^https?:\/\//i, "").replace(/^www\./i, "").replace(/\/.*$/, "");
@@ -47,15 +55,16 @@
     if (known) return known;
     if (!host.includes(".") || /^[\d.]+$/.test(host) || host.includes(":")) return host;
     const label = domainLabel(host);
-    return BRAND_NAMES[label] ?? label.charAt(0).toUpperCase() + label.slice(1);
+    return Object.hasOwn(BRAND_NAMES, label) ? BRAND_NAMES[label] : label.charAt(0).toUpperCase() + label.slice(1);
   }
   function knownSiteName(hostname) {
     const host = hostname.toLowerCase().replace(/^www\./, "");
-    if (HOST_NAMES[host]) return HOST_NAMES[host];
+    if (Object.hasOwn(HOST_NAMES, host)) return HOST_NAMES[host];
     if (!host.includes(".") || /^[\d.]+$/.test(host) || host.includes(":")) return null;
     const parts = host.split(".");
     if (parts.length - suffixLength(parts) !== 1) return null;
-    return BRAND_NAMES[domainLabel(host)] ?? null;
+    const name = domainLabel(host);
+    return Object.hasOwn(BRAND_NAMES, name) ? BRAND_NAMES[name] : null;
   }
   function suffixLength(parts) {
     return parts.length > 2 && TWO_LEVEL_SUFFIXES.has(parts.slice(-2).join(".")) ? 2 : 1;
@@ -184,6 +193,7 @@
   function sanitizeBookmarks(values, mergeDuplicates = false) {
     const bookmarks = [];
     const seen = /* @__PURE__ */ new Set();
+    const ids = /* @__PURE__ */ new Set();
     values.forEach((raw, index) => {
       if (!isRecord(raw)) return;
       const url = normalizeUrl(raw.url);
@@ -192,7 +202,12 @@
       const key = `${folder}|${url}`;
       if (mergeDuplicates && seen.has(key)) return;
       seen.add(key);
-      const id = typeof raw.id === "number" || typeof raw.id === "string" ? raw.id : Date.now() + index;
+      let id = typeof raw.id === "number" || typeof raw.id === "string" ? raw.id : "";
+      if (!String(id).trim() || ids.has(String(id))) {
+        id = `recovered-${index}`;
+        while (ids.has(String(id))) id += "-";
+      }
+      ids.add(String(id));
       const order = Number(raw.order);
       bookmarks.push({
         id,
@@ -234,7 +249,7 @@
     const defaults = DEFAULT_SETTINGS;
     const searchEngines = ["google", "bing", "baidu", "duckduckgo"];
     const wallpaperTypes = ["gradient", "local", "video"];
-    const wallpaperType = wallpaperTypes.includes(String(wallpaper.type)) ? wallpaper.type : defaults.wallpaper.type;
+    const wallpaperType = typeof wallpaper.type === "string" && wallpaperTypes.includes(wallpaper.type) ? wallpaper.type : defaults.wallpaper.type;
     return {
       layout: {
         showClock: booleanOr(layout.showClock, defaults.layout.showClock),
@@ -243,7 +258,7 @@
         showStatus: booleanOr(layout.showStatus, defaults.layout.showStatus),
         showRecent: booleanOr(layout.showRecent, defaults.layout.showRecent),
         openInNewTab: booleanOr(layout.openInNewTab, defaults.layout.openInNewTab),
-        searchEngine: searchEngines.includes(String(layout.searchEngine)) ? layout.searchEngine : defaults.layout.searchEngine,
+        searchEngine: typeof layout.searchEngine === "string" && searchEngines.includes(layout.searchEngine) ? layout.searchEngine : defaults.layout.searchEngine,
         saveSearches: booleanOr(layout.saveSearches, defaults.layout.saveSearches),
         backupReminder: booleanOr(layout.backupReminder, defaults.layout.backupReminder)
       },
@@ -270,7 +285,10 @@
   }
   function dataUrlToBlob(dataUrl) {
     if (typeof dataUrl !== "string" || !dataUrl.startsWith("data:")) return null;
-    const [header, payload] = dataUrl.split(",", 2);
+    const offset = dataUrl.indexOf(",");
+    if (offset < 0) return null;
+    const header = dataUrl.slice(0, offset);
+    const payload = dataUrl.slice(offset + 1);
     if (!payload) return null;
     const mime = header.match(/^data:([^;,]+)/)?.[1] ?? "application/octet-stream";
     try {
@@ -291,7 +309,7 @@
     const source = isRecord(value) ? value : {};
     const fallback = DEFAULT_SETTINGS.wallpaper.framing;
     return {
-      scale: clampNumber(source.scale, 0.1, 5, fallback.scale),
+      scale: clampNumber(source.scale, 1e-4, 5, fallback.scale),
       x: clampNumber(source.x, 0, 1, fallback.x),
       y: clampNumber(source.y, 0, 1, fallback.y)
     };
@@ -376,19 +394,39 @@
     chunks.forEach((chunk, index) => {
       values[bookmarkChunkKey(index)] = chunk;
     });
+    values.bookmarkDigest = digest(bookmarks);
     return { values, count: chunks.length };
   }
+  function digest(rows) {
+    let hash2 = 2166136261;
+    const data = JSON.stringify(rows, ["id", "name", "url", "icon", "folder", "order"]);
+    for (let i = 0; i < data.length; ++i) hash2 = Math.imul(hash2 ^ data.charCodeAt(i), 16777619);
+    return hash2.toString(16);
+  }
   function decodeBookmarks(stored) {
-    return Array.from({ length: storedChunkCount(stored) }, (_, index) => stored[bookmarkChunkKey(index)]).flatMap((chunk) => Array.isArray(chunk) ? chunk : []);
+    const count = BOOKMARK_CHUNKS_KEY in stored ? stored[BOOKMARK_CHUNKS_KEY] : 0;
+    const error = new Error("\u4E66\u7B7E\u540C\u6B65\u5C1A\u4E0D\u5B8C\u6574\uFF0C\u5DF2\u6682\u505C\u8986\u76D6\u5199\u5165\u3002\u8BF7\u7A0D\u540E\u91CD\u8BD5\u3002\u6709\u5B8C\u6574\u5FEB\u7167\u65F6\u53EF\u5728\u201C\u6570\u636E\u201D\u4E2D\u4EC5\u5BFC\u51FA\u6570\u636E\u3002");
+    if (typeof count !== "number" || !Number.isInteger(count) || count < 0 || count > 512) throw error;
+    if (!(BOOKMARK_CHUNKS_KEY in stored) && Object.keys(stored).some(isChunk)) throw error;
+    const rows = [];
+    for (let i = 0; i < count; ++i) {
+      const chunk = stored[bookmarkChunkKey(i)];
+      if (!Array.isArray(chunk)) throw error;
+      rows.push(...chunk);
+    }
+    if (stored.bookmarkDigest !== void 0 && stored.bookmarkDigest !== digest(rows)) throw error;
+    return rows;
   }
-  function storedChunkCount(stored) {
-    const count = stored[BOOKMARK_CHUNKS_KEY];
-    return typeof count === "number" && Number.isInteger(count) && count >= 0 ? count : 0;
+  function isChunk(key) {
+    return /^bookmarks\.\d+$/.test(key);
   }
-  function staleBookmarkKeys(previousCount, nextCount) {
-    const keys = [];
-    for (let index = nextCount; index < previousCount; index += 1) keys.push(bookmarkChunkKey(index));
-    return keys;
+  function staleBookmarkKeys(stored, count) {
+    return Object.keys(stored).filter((key) => isChunk(key) && Number(key.slice(CHUNK_PREFIX.length)) >= count);
+  }
+  function checkFolders(folders) {
+    if (new TextEncoder().encode("folders" + JSON.stringify(folders)).length > 8192) {
+      throw new Error("\u6587\u4EF6\u5939\u540D\u79F0\u5408\u8BA1\u8D85\u8FC7\u540C\u6B65\u5355\u9879 8 KB \u4E0A\u9650\uFF0C\u8BF7\u7F29\u77ED\u540D\u79F0\u6216\u51CF\u5C11\u6587\u4EF6\u5939");
+    }
   }
   var BOOKMARK_CHUNKS_KEY, CHUNK_PREFIX, ITEM_BUDGET;
   var init_bookmark_storage = __esm({
@@ -433,9 +471,6 @@
       throw new Error(error instanceof Error && error.message ? error.message : "\u4FDD\u5B58\u5931\u8D25", { cause: error });
     }
   }
-  async function localClear() {
-    await local().clear();
-  }
   async function storageBytesInUse() {
     try {
       return typeof sync().getBytesInUse === "function" ? await sync().getBytesInUse(null) : null;
@@ -444,8 +479,8 @@
     }
   }
   function onStorageChanged(callback) {
-    chrome.storage.onChanged?.addListener?.((_changes, areaName) => {
-      if (areaName === "sync" || areaName === "local") callback();
+    chrome.storage.onChanged?.addListener?.((changes, areaName) => {
+      if (areaName === "sync" || areaName === "local") callback(areaName, Object.keys(changes));
     });
   }
   function describeWriteError(message = "") {
@@ -473,7 +508,6 @@
   var init_media_store = __esm({
     "src/core/media-store.ts"() {
       "use strict";
-      init_backup();
       DATABASE = "infinity-wallpaper";
       STORE = "wallpapers";
       KINDS = ["image", "video"];
@@ -487,52 +521,49 @@
             request.onerror = () => reject(request.error ?? new Error("\u65E0\u6CD5\u8BFB\u53D6\u672C\u5730\u58C1\u7EB8"));
           });
         }
-        async set(kind, value) {
-          await this.write((store) => store.put(value, kind), "\u65E0\u6CD5\u4FDD\u5B58\u672C\u5730\u58C1\u7EB8", "\u672C\u5730\u58C1\u7EB8\u5B58\u50A8\u5DF2\u4E2D\u6B62");
-        }
-        async clear(kind) {
-          await this.write((store) => store.delete(kind), "\u65E0\u6CD5\u5220\u9664\u672C\u5730\u58C1\u7EB8", "\u672C\u5730\u58C1\u7EB8\u5220\u9664\u5DF2\u4E2D\u6B62");
-        }
-        async clearAll() {
-          await Promise.all(KINDS.map((kind) => this.clear(kind)));
-        }
         async snapshot() {
           const [image, video] = await Promise.all(KINDS.map((kind) => this.get(kind)));
           return { image, video };
         }
-        async restore(snapshot) {
-          for (const kind of KINDS) {
-            const blob = snapshot[kind];
-            if (blob) await this.set(kind, blob);
-            else await this.clear(kind);
-          }
+        /** Both slots and their undo record change in one IndexedDB transaction. */
+        async swap(id, next) {
+          const previous = await this.snapshot();
+          await this.write((store) => {
+            store.put({ id, previous }, "undo");
+            for (const kind of KINDS) {
+              if (next[kind]) store.put(next[kind], kind);
+              else store.delete(kind);
+            }
+          });
         }
-        async export() {
-          const { image, video } = await this.snapshot();
-          return {
-            image: image ? await blobToDataUrl(image) : null,
-            video: video ? await blobToDataUrl(video) : null
-          };
+        async finish(id, rollback) {
+          await this.write((store) => {
+            const request = store.get("undo");
+            request.onsuccess = () => {
+              const undo = request.result;
+              if (undo?.id !== id) return;
+              if (rollback) {
+                for (const kind of KINDS) {
+                  if (undo.previous[kind]) store.put(undo.previous[kind], kind);
+                  else store.delete(kind);
+                }
+              }
+              store.delete("undo");
+            };
+          });
         }
-        async import(value) {
-          if (!isRecord(value)) {
-            await this.clearAll();
-            return;
-          }
-          for (const kind of KINDS) {
-            const blob = dataUrlToBlob(value[kind]);
-            if (blob) await this.set(kind, blob);
-            else await this.clear(kind);
-          }
-        }
-        async write(run, failed, aborted) {
+        async write(run) {
           const database = await this.open();
           await new Promise((resolve, reject) => {
             const transaction = database.transaction(STORE, "readwrite");
-            run(transaction.objectStore(STORE));
+            try {
+              run(transaction.objectStore(STORE));
+            } catch (error) {
+              transaction.abort();
+              reject(error);
+            }
             transaction.oncomplete = () => resolve();
-            transaction.onerror = () => reject(transaction.error ?? new Error(failed));
-            transaction.onabort = () => reject(transaction.error ?? new Error(aborted));
+            transaction.onabort = () => reject(transaction.error ?? new Error("\u672C\u5730\u58C1\u7EB8\u5B58\u50A8\u5DF2\u4E2D\u6B62"));
           });
         }
         /** One connection for the page; it is dropped if it fails or another page upgrades the database. */
@@ -565,6 +596,67 @@
     }
   });
 
+  // src/core/coordinator.ts
+  function exclusive(work) {
+    const run = async () => {
+      const device = await localGet(["wallpaper", "pendingMedia"]);
+      const pending = device.pendingMedia;
+      if (pending) {
+        let committed = pending.committed === true;
+        if (!committed && pending.operation === "import") {
+          committed = (await storageGet(["importCommit"])).importCommit === pending.id;
+        } else if (!committed && pending.prepared && pending.operation === "reset") {
+          committed = !Object.keys(await storageGet(null)).length;
+        }
+        await mediaStore.finish(pending.id, !committed);
+        if (!committed) device.wallpaper = pending.previous;
+        await localSet({ wallpaper: device.wallpaper, pendingMedia: null });
+      }
+      return work(device);
+    };
+    if (globalThis.navigator?.locks) return navigator.locks.request("infinity-state", run);
+    const result = queue.then(run, run);
+    queue = result.catch(() => void 0);
+    return result;
+  }
+  async function changeMedia(previous, wallpaper, media, operation, sync2) {
+    const pending = { id: crypto.randomUUID(), previous, operation };
+    await localSet({ pendingMedia: pending });
+    let swapped = false;
+    try {
+      await mediaStore.swap(pending.id, media);
+      swapped = true;
+      if (sync2) {
+        await localSet({ wallpaper, pendingMedia: { ...pending, prepared: true } });
+        await sync2(pending.id);
+      } else {
+        await localSet({ wallpaper, pendingMedia: { ...pending, committed: true } });
+      }
+    } catch (error) {
+      try {
+        if (swapped) await mediaStore.finish(pending.id, true);
+        await localSet({ wallpaper: previous, pendingMedia: null });
+      } catch (recovery) {
+        throw new Error(`\u4FDD\u5B58\u5931\u8D25\uFF0C\u539F\u6570\u636E\u6062\u590D\u5C1A\u672A\u5B8C\u6210\uFF0C\u8BF7\u91CD\u65B0\u6253\u5F00\u9875\u9762\uFF1A${String(recovery)}`, { cause: error });
+      }
+      throw error;
+    }
+    try {
+      await mediaStore.finish(pending.id, false);
+      await localSet({ pendingMedia: null });
+    } catch {
+    }
+  }
+  var queue;
+  var init_coordinator = __esm({
+    "src/core/coordinator.ts"() {
+      "use strict";
+      init_media_store();
+      init_storage();
+      queue = Promise.resolve();
+    }
+  });
+
   // src/core/store.ts
   function initialState() {
     return {
@@ -574,6 +666,17 @@
       recentSearches: [],
       lastBackupPrompt: 0
     };
+  }
+  function sameChunk(old, next) {
+    if (!Array.isArray(old) || !Array.isArray(next) || old.length !== next.length) return false;
+    return next.every((bookmark, index) => {
+      const previous = old[index];
+      return isRecord(previous) && Object.keys(previous).length === Object.keys(bookmark).length && Object.keys(bookmark).every((key) => previous[key] === bookmark[key]);
+    });
+  }
+  function requireFolder(folders, name) {
+    if (!folders.includes(name)) throw missingFolder();
+    return name;
   }
   function syncedSettings(settings) {
     const { wallpaper: _wallpaper, ...synced } = settings;
@@ -606,7 +709,7 @@
     if (icon2.startsWith("data:") && icon2.length > MAX_INLINE_ICON_LENGTH) {
       throw new Error("\u5185\u5D4C\u56FE\u6807\u8FC7\u5927\uFF0C\u8BF7\u6539\u7528\u56FE\u6807\u7F51\u5740");
     }
-    const folder = state.folders.includes(input.folder) ? input.folder : ROOT_FOLDER;
+    const folder = requireFolder(state.folders, input.folder);
     return {
       id,
       url,
@@ -621,7 +724,7 @@
       bookmark.order = index;
     });
   }
-  var ALL_CHANGES, hasStoredMedia, AppStore, WALLPAPER_KEY, RECENT_SEARCH_BUDGET, RECENT_SEARCH_LIMIT, appStore;
+  var ALL_CHANGES, hasStoredMedia, missingFolder, checkName, AppStore, RECENT_SEARCH_BUDGET, RECENT_SEARCH_LIMIT, appStore;
   var init_store = __esm({
     "src/core/store.ts"() {
       "use strict";
@@ -629,22 +732,22 @@
       init_bookmark_storage();
       init_storage();
       init_media_store();
+      init_coordinator();
       init_utils();
       ALL_CHANGES = [
         "bookmarks",
         "folders",
         "recentSearches",
         "lastBackupPrompt",
+        "nextBackupReminder",
         "settings.appearance",
         "settings.wallpaper",
         "settings.layout"
       ];
-      hasStoredMedia = async (kind) => {
-        try {
-          return Boolean(await mediaStore.get(kind));
-        } catch {
-          return false;
-        }
+      hasStoredMedia = async (kind) => Boolean(await mediaStore.get(kind));
+      missingFolder = () => new Error("\u76EE\u6807\u6587\u4EF6\u5939\u5DF2\u88AB\u5220\u9664\u6216\u91CD\u547D\u540D\uFF0C\u8BF7\u91CD\u65B0\u9009\u62E9");
+      checkName = (name) => {
+        if (name === "\u4E66\u7B7E" || name === ROOT_FOLDER) throw new Error("\u201C\u4E66\u7B7E\u201D\u548C\u201C\u5168\u90E8\u201D\u662F\u4FDD\u7559\u540D\u79F0\uFF0C\u8BF7\u6362\u4E00\u4E2A\u540D\u79F0");
       };
       AppStore = class extends EventTarget {
         constructor(hasMedia = hasStoredMedia) {
@@ -654,17 +757,40 @@
         hasMedia;
         stateValue = initialState();
         initialized = null;
-        bookmarkChunks = 0;
-        queue = Promise.resolve();
+        listening = false;
         reloadQueued = false;
+        reloadSync = false;
+        retryTimer;
+        retryCount = 0;
+        hasSnapshot = false;
+        warning = "";
         get state() {
           return this.stateValue;
         }
         init() {
-          this.initialized ??= this.serial(async () => {
-            this.stateValue = await this.read();
-            this.emit(ALL_CHANGES);
+          if (!this.listening) {
+            this.listening = true;
             onStorageChanged(this.queueReload);
+          }
+          this.initialized ??= exclusive(async (device) => {
+            const stored = await storageGet(null);
+            const synced = isRecord(stored.settings) ? stored.settings : {};
+            const wallpaper = device.wallpaper ?? await this.adoptSyncedWallpaper(synced.wallpaper);
+            try {
+              this.stateValue = this.read(stored, wallpaper);
+              await this.cacheBookmarks(this.stateValue);
+            } catch (error) {
+              this.stateValue.settings = sanitizeSettings({ ...synced, wallpaper });
+              this.stateValue.recentSearches = normalizeRecentSearches(stored.recentSearches);
+              const cache = await chrome.storage.session?.get("lastGoodBookmarks").catch(() => null);
+              if (Array.isArray(cache?.lastGoodBookmarks?.bookmarks)) {
+                this.stateValue.bookmarks = sanitizeBookmarks(cache.lastGoodBookmarks.bookmarks);
+                this.stateValue.folders = normalizeFolders(cache.lastGoodBookmarks.folders, this.stateValue.bookmarks);
+                this.hasSnapshot = true;
+              }
+              this.report(error);
+            }
+            this.emit(ALL_CHANGES);
           });
           this.initialized.catch(() => {
             this.initialized = null;
@@ -681,6 +807,7 @@
         }
         async addFolder(value) {
           const name = cleanText(value, 80);
+          checkName(name);
           let added = false;
           await this.commit((draft) => {
             if (!name || draft.folders.includes(name)) return false;
@@ -691,8 +818,10 @@
         }
         async renameFolder(from, to) {
           const name = cleanText(to, 80);
+          checkName(name);
           let renamed = false;
           await this.commit((draft) => {
+            if (!draft.folders.includes(from)) throw missingFolder();
             if (!name || from === ROOT_FOLDER || name !== from && draft.folders.includes(name)) return false;
             draft.folders = draft.folders.map((folder) => folder === from ? name : folder);
             draft.bookmarks.forEach((bookmark) => {
@@ -718,7 +847,8 @@
           await this.commit((draft) => {
             bookmark = normalizeBookmarkInput(input, draft);
             draft.bookmarks.push(bookmark);
-          }, ["bookmarks"]);
+            if (!draft.lastBackupPrompt) draft.lastBackupPrompt = Date.now();
+          }, ["bookmarks", "lastBackupPrompt"]);
           return bookmark;
         }
         async updateBookmark(id, input) {
@@ -742,7 +872,7 @@
           await this.commit((draft) => {
             const bookmark = draft.bookmarks.find((item) => String(item.id) === String(id));
             if (!bookmark) throw new Error("\u627E\u4E0D\u5230\u62D6\u52A8\u7684\u4E66\u7B7E");
-            const destination = draft.folders.includes(targetFolder) ? targetFolder : ROOT_FOLDER;
+            const destination = requireFolder(draft.folders, targetFolder);
             const source = bookmark.folder;
             bookmark.folder = destination;
             const destinationList = draft.bookmarks.filter((item) => item.folder === destination && String(item.id) !== String(id)).sort(compareBookmarks);
@@ -764,135 +894,209 @@
           const value = cleanText(query, 200);
           if (!value) return;
           await this.commit((draft) => {
+            if (!draft.settings.layout.saveSearches) return false;
             draft.recentSearches = fitRecentSearches([value, ...draft.recentSearches.filter((item) => item !== value)]);
           }, ["recentSearches"]);
         }
         async setLastBackupPrompt(value = Date.now()) {
           await this.commit((draft) => {
             draft.lastBackupPrompt = value;
-          }, ["lastBackupPrompt"]);
+            draft.nextBackupReminder = 0;
+          }, ["lastBackupPrompt", "nextBackupReminder"]);
         }
-        /** Replaces everything with an already sanitized backup (see `sanitizeImportedData`). */
-        replaceImportedData(next) {
-          return this.serial(async () => {
+        async snoozeBackup() {
+          await this.commit((draft) => {
+            draft.nextBackupReminder = Date.now() + 864e5;
+          }, ["nextBackupReminder"]);
+        }
+        /** Capture settings and both Blobs under the same lock, encode them after release. */
+        snapshot(includeMedia) {
+          return exclusive(async ({ wallpaper }) => {
+            const stored = await storageGet(null);
+            let state;
+            try {
+              state = this.read(stored, wallpaper);
+            } catch (error) {
+              if (includeMedia || !this.hasSnapshot) throw error;
+              return { state: structuredClone(this.stateValue), media: void 0, recovered: true };
+            }
+            return { state, media: includeMedia ? await mediaStore.snapshot() : void 0 };
+          });
+        }
+        replaceImportedData(next, media) {
+          return exclusive(async ({ wallpaper }) => {
+            checkFolders(next.folders);
+            const stored = await storageGet(null);
             const encoded = encodeBookmarks(next.bookmarks);
-            await storageSet({
+            const state = { ...next, recentSearches: fitRecentSearches(next.recentSearches) };
+            const save = (id) => storageSet({
               ...encoded.values,
-              folders: next.folders,
-              settings: syncedSettings(next.settings),
-              recentSearches: fitRecentSearches(next.recentSearches),
-              lastBackupPrompt: next.lastBackupPrompt
+              folders: state.folders,
+              settings: syncedSettings(state.settings),
+              recentSearches: state.recentSearches,
+              lastBackupPrompt: state.lastBackupPrompt,
+              nextBackupReminder: 0,
+              importCommit: id
             });
-            await localSet({ [WALLPAPER_KEY]: next.settings.wallpaper });
-            this.stateValue = structuredClone(next);
-            this.stateValue.recentSearches = fitRecentSearches(next.recentSearches);
-            await this.dropStaleBookmarkKeys(encoded.count);
-            this.emit(ALL_CHANGES);
+            if (media) {
+              await changeMedia(wallpaper ?? this.state.settings.wallpaper, next.settings.wallpaper, media, "import", save);
+            } else {
+              state.settings = { ...state.settings, wallpaper: wallpaper ?? this.state.settings.wallpaper };
+              await save(crypto.randomUUID());
+            }
+            await this.cleanChunks(stored, encoded.count);
+            await this.publish(state);
           });
         }
         reset() {
-          return this.serial(async () => {
-            await storageClear();
-            await localClear();
-            this.bookmarkChunks = 0;
-            this.stateValue = initialState();
-            this.emit(ALL_CHANGES);
+          return exclusive(async ({ wallpaper }) => {
+            const state = initialState();
+            await changeMedia(
+              wallpaper ?? this.state.settings.wallpaper,
+              state.settings.wallpaper,
+              { image: null, video: null },
+              "reset",
+              storageClear
+            );
+            if (!this.hasSnapshot) await this.cacheBookmarks(state);
+            await this.publish(state);
           });
         }
-        /** Runs tasks one after another, so a write always starts from the latest state. */
-        serial(task) {
-          const run = this.queue.then(task, task);
-          this.queue = run.catch(() => void 0);
-          return run;
+        replaceWallpaper(patch, media) {
+          return exclusive(async ({ wallpaper }) => {
+            const previous = wallpaper ?? this.state.settings.wallpaper;
+            const next = sanitizeSettings({ wallpaper: { ...previous, ...patch } }).wallpaper;
+            if (next.value && next.value === previous.value) next.value = next.value.replace(/\d+$/, (n) => String(Number(n) + 1));
+            await changeMedia(previous, next, media, "wallpaper");
+            this.publishWallpaper(next);
+          });
         }
-        async read() {
-          const [stored, device] = await Promise.all([
-            storageGet(null),
-            localGet(WALLPAPER_KEY)
-          ]);
-          this.bookmarkChunks = storedChunkCount(stored);
+        read(stored, wallpaper = this.state.settings.wallpaper) {
           const bookmarks = sanitizeBookmarks(decodeBookmarks(stored));
           const synced = isRecord(stored.settings) ? stored.settings : {};
-          const wallpaper = WALLPAPER_KEY in device && device[WALLPAPER_KEY] !== void 0 ? device[WALLPAPER_KEY] : await this.adoptSyncedWallpaper(synced.wallpaper);
           return {
             bookmarks,
             folders: normalizeFolders(stored.folders, bookmarks),
             settings: sanitizeSettings({ ...synced, wallpaper }),
             recentSearches: normalizeRecentSearches(stored.recentSearches),
-            lastBackupPrompt: finiteNumber(stored.lastBackupPrompt, 0)
+            lastBackupPrompt: finiteNumber(stored.lastBackupPrompt, 0),
+            nextBackupReminder: finiteNumber(stored.nextBackupReminder, 0)
           };
         }
-        /**
-         * Before 3.7.1 the wallpaper settings were synced, so a device may hold
-         * another device's choice. It is taken over once, as this device's own,
-         * only where this device has the media it names; otherwise this device
-         * starts from the built-in scene, keeping the other wallpaper preferences.
-         */
         async adoptSyncedWallpaper(value) {
           const wallpaper = sanitizeSettings({ wallpaper: value }).wallpaper;
           const kind = wallpaper.type === "video" ? "video" : wallpaper.type === "local" ? "image" : null;
-          const adopted = kind && !await this.hasMedia(kind) ? { ...wallpaper, type: DEFAULT_SETTINGS.wallpaper.type, value: DEFAULT_SETTINGS.wallpaper.value, framing: DEFAULT_SETTINGS.wallpaper.framing } : wallpaper;
-          await localSet({ [WALLPAPER_KEY]: adopted }).catch(() => void 0);
-          return adopted;
-        }
-        /** Several change events (a save and its chunk cleanup) collapse into one reload. */
-        queueReload = () => {
-          if (this.reloadQueued) return;
-          this.reloadQueued = true;
-          void this.serial(async () => {
-            this.reloadQueued = false;
-            const next = await this.read();
-            const changes = diff(this.stateValue, next);
-            if (!changes.length) return;
-            this.stateValue = next;
-            this.emit(changes);
-          }).catch(() => void 0);
-        };
-        /** A mutator may return `false` to make no change at all. */
-        commit(mutator, keys, changes = keys) {
-          return this.serial(async () => {
-            const draft = structuredClone(this.stateValue);
-            if (mutator(draft) === false) return;
-            const values = {};
-            const deviceValues = {};
-            let bookmarkChunks = null;
-            keys.forEach((key) => {
-              if (key === "settings") {
-                const sections = changes.filter((change) => change.startsWith("settings."));
-                if (!sections.length || sections.includes("settings.wallpaper")) deviceValues[WALLPAPER_KEY] = draft.settings.wallpaper;
-                if (!sections.length || sections.some((change) => change !== "settings.wallpaper")) values.settings = syncedSettings(draft.settings);
-                return;
-              }
-              if (key !== "bookmarks") {
-                values[key] = draft[key];
-                return;
-              }
-              const encoded = encodeBookmarks(draft.bookmarks);
-              Object.assign(values, encoded.values);
-              bookmarkChunks = encoded.count;
-            });
-            if (Object.keys(values).length) await storageSet(values);
-            if (Object.keys(deviceValues).length) await localSet(deviceValues);
-            this.stateValue = draft;
-            if (bookmarkChunks !== null) await this.dropStaleBookmarkKeys(bookmarkChunks);
-            this.emit(changes);
-          });
-        }
-        /** Stale chunks are harmless to readers, so a failed cleanup never rolls back a save. */
-        async dropStaleBookmarkKeys(nextCount) {
-          const stale = staleBookmarkKeys(this.bookmarkChunks, nextCount);
-          this.bookmarkChunks = nextCount;
-          if (!stale.length) return;
           try {
-            await storageRemove(stale);
+            if (kind && !await this.hasMedia(kind)) {
+              Object.assign(wallpaper, { type: "gradient", value: "", framing: DEFAULT_SETTINGS.wallpaper.framing });
+            }
+            await localSet({ wallpaper });
+          } catch {
+            this.warning = "\u65E0\u6CD5\u8BFB\u53D6\u6216\u8FC1\u79FB\u672C\u673A\u58C1\u7EB8\uFF0C\u5C06\u5728\u4E0B\u6B21\u6253\u5F00\u65F6\u91CD\u8BD5";
+          }
+          return wallpaper;
+        }
+        /** A complete, session-only copy survives a tab closing, never a browser restart. */
+        async cacheBookmarks(state) {
+          this.hasSnapshot = state.bookmarks.length > 0 || state.folders.length > 1;
+          const session = chrome.storage.session;
+          if (!session) return;
+          try {
+            if (this.hasSnapshot) {
+              const lastGoodBookmarks = { bookmarks: state.bookmarks, folders: state.folders };
+              await session.set({ lastGoodBookmarks });
+            } else {
+              await session.remove("lastGoodBookmarks");
+            }
           } catch {
           }
+        }
+        async publish(next) {
+          clearTimeout(this.retryTimer);
+          this.warning = "";
+          this.retryCount = 0;
+          const changes = diff(this.stateValue, next);
+          if (changes.includes("bookmarks") || changes.includes("folders")) await this.cacheBookmarks(next);
+          this.stateValue = next;
+          if (changes.length) this.emit(changes);
+        }
+        publishWallpaper(wallpaper) {
+          if (JSON.stringify(this.state.settings.wallpaper) === JSON.stringify(wallpaper)) return;
+          this.stateValue = { ...this.stateValue, settings: { ...this.state.settings, wallpaper } };
+          this.emit(["settings.wallpaper"]);
+        }
+        report(error) {
+          const message = error instanceof Error ? error.message : "\u540C\u6B65\u8BFB\u53D6\u5931\u8D25";
+          if (message !== this.warning) {
+            this.warning = message;
+            this.dispatchEvent(new CustomEvent("warning", { detail: message }));
+          }
+          if (this.retryCount < 3) {
+            clearTimeout(this.retryTimer);
+            this.retryTimer = setTimeout(() => this.queueReload("sync", []), 500 * 2 ** this.retryCount++);
+          }
+        }
+        queueReload = (area, keys) => {
+          if (area === "local" && keys.length && !keys.includes("wallpaper") && !keys.includes("pendingMedia")) return;
+          this.reloadSync ||= area === "sync";
+          if (this.reloadQueued) return;
+          this.reloadQueued = true;
+          void exclusive(async ({ wallpaper }) => {
+            const full = this.reloadSync;
+            this.reloadSync = this.reloadQueued = false;
+            if (full) await this.publish(this.read(await storageGet(null), wallpaper));
+            else this.publishWallpaper(sanitizeSettings({ wallpaper }).wallpaper);
+          }).catch((error) => {
+            this.reloadQueued = false;
+            this.report(error);
+          });
+        };
+        commit(mutator, keys, changes = keys) {
+          return exclusive(async ({ wallpaper }) => {
+            if (changes.includes("settings.wallpaper")) {
+              const draft2 = { ...this.stateValue, settings: { ...this.state.settings, wallpaper: wallpaper ?? this.state.settings.wallpaper } };
+              if (mutator(draft2) === false) return;
+              await localSet({ wallpaper: draft2.settings.wallpaper });
+              this.publishWallpaper(draft2.settings.wallpaper);
+              return;
+            }
+            const stored = await storageGet(null);
+            const draft = this.read(stored, wallpaper);
+            if (mutator(draft) === false) {
+              await this.publish(draft);
+              return;
+            }
+            const values = {};
+            let count;
+            for (const key of keys) {
+              if (key === "settings") values.settings = syncedSettings(draft.settings);
+              else if (key === "bookmarks") {
+                const encoded = encodeBookmarks(draft.bookmarks);
+                Object.assign(values, encoded.values);
+                count = encoded.count;
+              } else {
+                if (key === "folders") checkFolders(draft.folders);
+                values[key] = draft[key];
+              }
+            }
+            for (const key of Object.keys(values)) {
+              if (key.startsWith("bookmarks.")) {
+                if (sameChunk(stored[key], values[key])) delete values[key];
+              } else if (JSON.stringify(stored[key]) === JSON.stringify(values[key])) delete values[key];
+            }
+            if (Object.keys(values).length) await storageSet(values);
+            if (count !== void 0) await this.cleanChunks(stored, count);
+            await this.publish(draft);
+          });
+        }
+        async cleanChunks(stored, count) {
+          const stale = staleBookmarkKeys(stored, count);
+          if (stale.length) await storageRemove(stale).catch(() => void 0);
         }
         emit(changes) {
           this.dispatchEvent(new CustomEvent("change", { detail: { state: this.stateValue, changes } }));
         }
       };
-      WALLPAPER_KEY = "wallpaper";
       RECENT_SEARCH_BUDGET = 7600;
       RECENT_SEARCH_LIMIT = 20;
       appStore = new AppStore();
@@ -975,14 +1179,30 @@
         signal: AbortSignal.timeout(ONLINE_TIMEOUT_MS)
       });
       if (!response.ok) throw new Error(`\u5728\u7EBF\u58C1\u7EB8\u670D\u52A1\u6682\u65F6\u4E0D\u53EF\u7528\uFF08${response.status}\uFF09`);
-      if (Number(response.headers.get("content-length")) > MAX_ONLINE_BYTES) throw new Error("\u5728\u7EBF\u58C1\u7EB8\u8FC7\u5927\uFF0C\u5DF2\u653E\u5F03\u4E0B\u8F7D");
-      blob = await response.blob();
+      if (Number(response.headers.get("content-length")) > MAX_ONLINE_BYTES) {
+        await response.body?.cancel();
+        throw new Error("\u5728\u7EBF\u58C1\u7EB8\u8FC7\u5927\uFF0C\u5DF2\u653E\u5F03\u4E0B\u8F7D");
+      }
+      const reader = response.body?.getReader();
+      if (!reader) throw new Error("\u5728\u7EBF\u58C1\u7EB8\u4E3A\u7A7A");
+      const parts = [];
+      let bytes = 0;
+      while (true) {
+        const { value, done } = await reader.read();
+        if (done) break;
+        bytes += value.byteLength;
+        if (bytes > MAX_ONLINE_BYTES) {
+          await reader.cancel();
+          throw new Error("\u5728\u7EBF\u58C1\u7EB8\u8FC7\u5927\uFF0C\u5DF2\u653E\u5F03\u4E0B\u8F7D");
+        }
+        parts.push(value);
+      }
+      blob = new Blob(parts, { type: response.headers.get("content-type") ?? "" });
     } catch (error) {
       if (error instanceof DOMException && error.name === "TimeoutError") throw new Error("\u5728\u7EBF\u58C1\u7EB8\u670D\u52A1\u54CD\u5E94\u8D85\u65F6\uFF0C\u8BF7\u7A0D\u540E\u518D\u8BD5");
       if (error instanceof TypeError) throw new Error("\u65E0\u6CD5\u8FDE\u63A5\u5728\u7EBF\u58C1\u7EB8\u670D\u52A1\uFF0C\u8BF7\u68C0\u67E5\u7F51\u7EDC");
       throw error;
     }
-    if (blob.size > MAX_ONLINE_BYTES) throw new Error("\u5728\u7EBF\u58C1\u7EB8\u8FC7\u5927\uFF0C\u5DF2\u653E\u5F03\u4E0B\u8F7D");
     if (!blob.type.startsWith("image/")) throw new Error("\u5728\u7EBF\u58C1\u7EB8\u670D\u52A1\u8FD4\u56DE\u7684\u4E0D\u662F\u56FE\u7247");
     await validateLocalMedia(blob, "image");
     await storeWallpaper(blob, "image", "online");
@@ -1003,8 +1223,7 @@
   }
   async function resetWallpaper() {
     const { type, value, blur, overlay, framing } = DEFAULT_SETTINGS.wallpaper;
-    await appStore.updateSettings("wallpaper", { type, value, blur, overlay, framing });
-    await mediaStore.clearAll();
+    await appStore.replaceWallpaper({ type, value, blur, overlay, framing }, { image: null, video: null });
   }
   function wallpaperLabel(wallpaper) {
     if (wallpaper.type === "video") return "\u672C\u5730\u89C6\u9891";
@@ -1012,25 +1231,12 @@
     return "Twilight Bay";
   }
   async function storeWallpaper(blob, kind, source) {
-    const previous = await mediaStore.get(kind);
-    await mediaStore.set(kind, blob);
-    try {
-      await appStore.updateSettings("wallpaper", {
-        type: kind === "video" ? "video" : "local",
-        value: `${source}-${Date.now()}`,
-        // A new picture starts at the default framing; the old one's crop would be meaningless.
-        framing: DEFAULT_SETTINGS.wallpaper.framing
-      });
-    } catch (error) {
-      try {
-        if (previous) await mediaStore.set(kind, previous);
-        else await mediaStore.clear(kind);
-      } catch (rollbackError) {
-        throw new Error(`${errorMessage(error)}\uFF1B\u6062\u590D\u539F\u80CC\u666F\u4E5F\u5931\u8D25\uFF1A${errorMessage(rollbackError)}`, { cause: error });
-      }
-      throw error;
-    }
-    await mediaStore.clear(kind === "video" ? "image" : "video").catch(() => void 0);
+    lastVersion = Math.max(Date.now(), lastVersion + 1);
+    await appStore.replaceWallpaper({
+      type: kind === "video" ? "video" : "local",
+      value: `${source}-${lastVersion}`,
+      framing: DEFAULT_SETTINGS.wallpaper.framing
+    }, { image: kind === "image" ? blob : null, video: kind === "video" ? blob : null });
   }
   function backdropOf(data) {
     if (!data) return DEFAULT_BACKDROP;
@@ -1152,15 +1358,11 @@
       done.abort();
     }
   }
-  function errorMessage(error) {
-    return error instanceof Error ? error.message : "\u64CD\u4F5C\u5931\u8D25";
-  }
-  var ONLINE_WALLPAPER, ONLINE_TIMEOUT_MS, MAX_ONLINE_BYTES, SAMPLE_SIZE, LIGHT_THRESHOLD, IMAGE_EXTENSIONS, VIDEO_EXTENSIONS, HEIC, HEIC_EXTENSIONS, SCENE_BACKDROP, DEFAULT_BACKDROP;
+  var ONLINE_WALLPAPER, ONLINE_TIMEOUT_MS, MAX_ONLINE_BYTES, SAMPLE_SIZE, LIGHT_THRESHOLD, IMAGE_EXTENSIONS, VIDEO_EXTENSIONS, HEIC, HEIC_EXTENSIONS, lastVersion, SCENE_BACKDROP, DEFAULT_BACKDROP;
   var init_wallpaper_service = __esm({
     "src/core/wallpaper-service.ts"() {
       "use strict";
       init_backup();
-      init_media_store();
       init_store();
       ONLINE_WALLPAPER = "https://www.dmoe.cc/random.php";
       ONLINE_TIMEOUT_MS = 2e4;
@@ -1171,6 +1373,7 @@
       VIDEO_EXTENSIONS = /\.(mp4|m4v|mov|webm|ogv)$/i;
       HEIC = /^image\/hei[cf]/i;
       HEIC_EXTENSIONS = /\.hei[cf]$/i;
+      lastVersion = 0;
       SCENE_BACKDROP = [
         "radial-gradient(70% 70% at 0% 0%, oklch(0.9 0.045 275), transparent)",
         "radial-gradient(70% 70% at 100% 0%, oklch(0.9 0.04 285), transparent)",
@@ -1183,59 +1386,97 @@
   });
 
   // src/core/backup-service.ts
-  function dateStamp() {
-    return (/* @__PURE__ */ new Date()).toISOString().slice(0, 10);
-  }
-  var BACKUP_VERSION, BackupService, backupService;
+  var VERSION, PART, BackupService, backupService;
   var init_backup_service = __esm({
     "src/core/backup-service.ts"() {
       "use strict";
       init_backup();
+      init_bookmark_storage();
       init_media_store();
       init_store();
-      BACKUP_VERSION = "2.0";
+      init_wallpaper_service();
+      VERSION = "2.0";
+      PART = 3 * 1024 * 1024;
       BackupService = class {
-        /** Backups keep the flat 2.0 layout even though sync storage now chunks bookmarks. */
-        async exportData() {
-          return {
-            version: BACKUP_VERSION,
-            exportDate: (/* @__PURE__ */ new Date()).toISOString(),
-            data: structuredClone(appStore.state),
-            localMedia: await mediaStore.export()
-          };
-        }
-        /** Media is replaced first; if saving the synced data then fails, the previous media comes back. */
-        async importData(value) {
+        async prepare(value) {
           if (!isRecord(value) || !isRecord(value.data)) throw new Error("\u5907\u4EFD\u6587\u4EF6\u683C\u5F0F\u65E0\u6548");
-          if (value.version !== BACKUP_VERSION) throw new Error(`\u53EA\u652F\u6301 ${BACKUP_VERSION} \u683C\u5F0F\u7684\u5907\u4EFD\uFF08\u8FD9\u4E2A\u6587\u4EF6\u662F ${String(value.version ?? "\u672A\u77E5")}\uFF09`);
-          const data = sanitizeImportedData(value.data);
-          const previous = await mediaStore.snapshot().catch(() => null);
-          try {
-            if (Object.hasOwn(value, "localMedia")) await mediaStore.import(value.localMedia);
-            await appStore.replaceImportedData(data);
-          } catch (error) {
-            if (previous) await mediaStore.restore(previous).catch(() => void 0);
-            throw error;
+          if (value.version !== VERSION) throw new Error(`\u53EA\u652F\u6301 ${VERSION} \u683C\u5F0F\u7684\u5907\u4EFD\uFF08\u8FD9\u4E2A\u6587\u4EF6\u662F ${String(value.version ?? "\u672A\u77E5")}\uFF09`);
+          if (!Array.isArray(value.data.bookmarks)) throw new Error("\u5907\u4EFD\u7F3A\u5C11\u6709\u6548\u7684\u4E66\u7B7E\u5217\u8868\uFF0C\u539F\u6570\u636E\u672A\u66F4\u6539");
+          const state = sanitizeImportedData(value.data);
+          checkFolders(state.folders);
+          encodeBookmarks(state.bookmarks);
+          const dropped = value.data.bookmarks.length - state.bookmarks.length;
+          if (dropped && !state.bookmarks.length) throw new Error("\u5907\u4EFD\u4E2D\u6CA1\u6709\u53EF\u7528\u7684\u4E66\u7B7E\uFF0C\u539F\u6570\u636E\u672A\u66F4\u6539");
+          state.lastBackupPrompt = Date.now();
+          const wallpaper = state.settings.wallpaper;
+          const selected = wallpaper.type === "video" ? "video" : wallpaper.type === "local" ? "image" : null;
+          let media;
+          if (Object.hasOwn(value, "localMedia")) {
+            if (!isRecord(value.localMedia)) throw new Error("\u5907\u4EFD\u4E2D\u7684\u58C1\u7EB8\u6570\u636E\u683C\u5F0F\u65E0\u6548");
+            if (!Object.hasOwn(value.localMedia, "image") && !Object.hasOwn(value.localMedia, "video")) {
+              throw new Error("\u5907\u4EFD\u7F3A\u5C11\u58C1\u7EB8\u6570\u636E\uFF0C\u539F\u6570\u636E\u672A\u66F4\u6539");
+            }
+            media = { image: null, video: null };
+            for (const kind of ["image", "video"]) {
+              const data = value.localMedia[kind];
+              if (data == null) continue;
+              const blob = dataUrlToBlob(data);
+              if (!blob || !blob.size || blob.type !== "application/octet-stream" && !blob.type.startsWith(kind + "/")) {
+                throw new Error("\u5907\u4EFD\u4E2D\u7684\u58C1\u7EB8\u6587\u4EF6\u65E0\u6548\uFF0C\u539F\u6570\u636E\u672A\u66F4\u6539");
+              }
+              await validateLocalMedia(blob, kind);
+              media[kind] = blob;
+            }
           }
-        }
-        download(data, filename = `infinity-newtab-backup-${dateStamp()}.json`) {
-          const blob = new Blob([JSON.stringify(data, null, 2)], { type: "application/json" });
-          const url = URL.createObjectURL(blob);
-          const anchor = document.createElement("a");
-          anchor.href = url;
-          anchor.download = filename;
-          anchor.click();
-          window.setTimeout(() => URL.revokeObjectURL(url), 1e3);
+          if (selected && !media?.[selected]) throw new Error("\u5907\u4EFD\u7F3A\u5C11\u6240\u9009\u58C1\u7EB8\u6587\u4EF6\uFF0C\u539F\u6570\u636E\u672A\u66F4\u6539");
+          if (selected) wallpaper.value = `${wallpaper.value.startsWith("online") ? "online" : "local"}-${Date.now()}`;
+          return { state, media, dropped };
         }
         async read(file) {
           try {
             return JSON.parse(await file.text());
           } catch {
-            throw new Error("\u65E0\u6CD5\u8BFB\u53D6 JSON \u5907\u4EFD\u6587\u4EF6");
+            throw new Error("\u65E0\u6CD5\u8BFB\u53D6 JSON \u5907\u4EFD\u6587\u4EF6\uFF0C\u8BF7\u68C0\u67E5\u6587\u4EF6\u683C\u5F0F\u548C\u5927\u5C0F");
           }
         }
-        async createBackup() {
-          this.download(await this.exportData());
+        async exportBlob(includeMedia) {
+          const { state, media, recovered } = await appStore.snapshot(includeMedia);
+          state.lastBackupPrompt = 0;
+          delete state.nextBackupReminder;
+          if (!media) state.settings.wallpaper = DEFAULT_SETTINGS.wallpaper;
+          const selected = state.settings.wallpaper.type;
+          if (media && (selected === "video" && !media.video || selected === "local" && !media.image)) {
+            throw new Error("\u627E\u4E0D\u5230\u5F53\u524D\u58C1\u7EB8\uFF0C\u8BF7\u9009\u62E9\u4E0D\u542B\u58C1\u7EB8\u7684\u5907\u4EFD");
+          }
+          const head = JSON.stringify({ version: VERSION, exportDate: (/* @__PURE__ */ new Date()).toISOString(), data: state });
+          if (!media) return { blob: new Blob([head], { type: "application/json" }), recovered };
+          const parts = [head.slice(0, -1), ',"localMedia":{'];
+          for (const kind of ["image", "video"]) {
+            parts.push(kind === "image" ? '"image":' : ',"video":');
+            const blob = media[kind];
+            if (!blob) {
+              parts.push("null");
+              continue;
+            }
+            parts.push(JSON.stringify("data:" + (blob.type || "application/octet-stream") + ";base64,").slice(0, -1));
+            for (let i = 0; i < blob.size; i += PART) {
+              const url = await blobToDataUrl(blob.slice(i, i + PART));
+              parts.push(new Blob([url.slice(url.indexOf(",") + 1)]));
+            }
+            parts.push('"');
+          }
+          parts.push("}}");
+          return { blob: new Blob(parts, { type: "application/json" }) };
+        }
+        async createBackup(includeMedia = true) {
+          const { blob, recovered } = await this.exportBlob(includeMedia);
+          const url = URL.createObjectURL(blob);
+          const anchor = document.createElement("a");
+          anchor.href = url;
+          anchor.download = `infinity-newtab-${recovered ? "recovery" : "backup"}-${(/* @__PURE__ */ new Date()).toISOString().slice(0, 10)}.json`;
+          anchor.click();
+          window.setTimeout(() => URL.revokeObjectURL(url), 6e4);
+          if (!recovered) await appStore.setLastBackupPrompt();
         }
       };
       backupService = new BackupService();
@@ -1253,7 +1494,7 @@
         onStoreChange = (event) => {
           const changes = event.detail?.changes;
           if (this.observedChanges && changes && !changes.some((change) => this.observedChanges?.includes(change))) return;
-          this.handleStoreChange();
+          this.handleStoreChange(changes);
         };
         connectedCallback() {
           appStore.addEventListener("change", this.onStoreChange);
@@ -1262,7 +1503,7 @@
         disconnectedCallback() {
           appStore.removeEventListener("change", this.onStoreChange);
         }
-        handleStoreChange() {
+        handleStoreChange(_changes) {
           this.render();
         }
       };
@@ -1299,14 +1540,12 @@
                 ${options.body ? `<p class="modal-body">${escapeHtml(options.body)}</p>` : ""}
                 ${options.input ? `<label class="field"><span>${escapeHtml(options.input.label)}</span><input name="value" type="text" autocomplete="off" autofocus maxlength="${options.input.maxLength ?? 80}" placeholder="${escapeHtml(options.input.placeholder ?? "")}" value="${escapeHtml(options.input.value ?? "")}"></label>` : ""}
                 <footer class="modal-actions">
-                    <button class="pill-button" type="submit" value="cancel" formnovalidate ${cancelFocus}>${escapeHtml(options.cancelText ?? "\u53D6\u6D88")}</button>
+                    <button class="pill-button" type="button" value="cancel" ${cancelFocus}>${escapeHtml(options.cancelText ?? "\u53D6\u6D88")}</button>
                     <button class="pill-button ${options.danger ? "danger" : "primary"}" type="submit" value="confirm" ${submitFocus}>${escapeHtml(options.confirmText ?? "\u786E\u5B9A")}</button>
                 </footer>
             </form>`;
       const input = dialog.querySelector('input[name="value"]');
-      dialog.querySelector("form").addEventListener("submit", (event) => {
-        if (!event.submitter) dialog.returnValue = "confirm";
-      });
+      dialog.querySelector('[value="cancel"]').addEventListener("click", () => dialog.close("cancel"));
       dialog.addEventListener("close", () => {
         const confirmed = dialog.returnValue === "confirm";
         resolve(confirmed ? input ? input.value.trim() : "" : null);
@@ -1394,6 +1633,9 @@
       if (!menu.contains(event.relatedTarget)) close();
     }, { signal: listening.signal });
     const buttons = [...menu.querySelectorAll("button")];
+    buttons.forEach((button, index) => {
+      button.tabIndex = index ? -1 : 0;
+    });
     menu.addEventListener("click", (event) => {
       const button = event.target.closest("button[data-index]");
       const item = button ? items[Number(button.dataset.index)] : null;
@@ -1402,6 +1644,10 @@
       item.action();
     });
     menu.addEventListener("keydown", (event) => {
+      if (event.key === "Tab") {
+        close();
+        return;
+      }
       const index = buttons.indexOf(document.activeElement);
       const step = { ArrowDown: 1, ArrowUp: -1 }[event.key];
       const jump = { Home: 0, End: buttons.length - 1 }[event.key];
@@ -1473,18 +1719,17 @@
       init_ui_layer();
       REMINDER_INTERVAL = 30 * 24 * 60 * 60 * 1e3;
       BackupToast = class extends StoreElement {
-        observedChanges = ["lastBackupPrompt", "bookmarks", "settings.layout"];
-        dismissed = false;
+        observedChanges = ["lastBackupPrompt", "nextBackupReminder", "bookmarks", "settings.layout"];
         render() {
           const due = Date.now() - appStore.state.lastBackupPrompt >= REMINDER_INTERVAL;
-          this.hidden = !due || this.dismissed || !appStore.state.bookmarks.length || !appStore.state.settings.layout.backupReminder;
+          this.hidden = !due || Date.now() < (appStore.state.nextBackupReminder ?? 0) || !appStore.state.bookmarks.length || !appStore.state.settings.layout.backupReminder;
           if (this.hidden) {
             this.replaceChildren();
             return;
           }
           this.innerHTML = `
             <div class="backup-toast glass-panel" role="status">
-                <span>\u5DF2\u7ECF\u4E00\u4E2A\u6708\u6CA1\u5907\u4EFD\u4E86\uFF0C\u5BFC\u51FA\u4E00\u4EFD\u4E66\u7B7E\u66F4\u5B89\u5FC3</span>
+                <span>\u8BE5\u5907\u4EFD\u4E66\u7B7E\u4E86\uFF0C\u5BFC\u51FA\u4E00\u4EFD\u66F4\u5B89\u5FC3</span>
                 <div class="backup-actions">
                     <button class="pill-button backup-later" type="button">\u7A0D\u540E</button>
                     <button class="pill-button primary backup-now" type="button">\u7ACB\u5373\u5BFC\u51FA</button>
@@ -1497,8 +1742,7 @@
         async finish(exportNow) {
           try {
             if (exportNow) await backupService.createBackup();
-            this.dismissed = true;
-            await appStore.setLastBackupPrompt();
+            else await appStore.snoozeBackup();
           } catch (error) {
             notifyError(error, "\u5907\u4EFD\u5931\u8D25");
           }
@@ -1549,7 +1793,7 @@
 
   // src/components/bookmark-actions.ts
   function folderLabel(folder) {
-    return folder === ROOT_FOLDER ? "\u4E66\u7B7E" : folder;
+    return folder === ROOT_FOLDER ? "\u4E66\u7B7E" : folder === "\u4E66\u7B7E" ? "\u4E66\u7B7E\uFF08\u81EA\u5EFA\uFF09" : folder;
   }
   function findBookmark(id) {
     return appStore.state.bookmarks.find((item) => String(item.id) === String(id));
@@ -1564,13 +1808,15 @@
   function interceptExtensionLink(event, url) {
     if (event.defaultPrevented || new URL(url).protocol !== "chrome-extension:") return;
     event.preventDefault();
-    void openInNewTab(url);
+    void openInNewTab(url, event.ctrlKey || event.metaKey);
   }
-  async function openInNewTab(url) {
+  async function openInNewTab(url, background = false) {
     try {
-      await chrome.tabs.create({ url });
+      await chrome.tabs.create(background ? { url, active: false } : { url });
+      return true;
     } catch (error) {
       notifyError(error);
+      return false;
     }
   }
   function openBookmarkDialog(source, detail) {
@@ -1628,25 +1874,21 @@
   }
   async function createFolder() {
     const name = await promptText("\u65B0\u5EFA\u6587\u4EF6\u5939", { label: "\u540D\u79F0", placeholder: "\u4F8B\u5982\uFF1A\u5DE5\u4F5C\u3001\u5A31\u4E50" }, "\u521B\u5EFA");
-    if (!name) return null;
+    if (!name) return;
     try {
-      if (await appStore.addFolder(name)) return name;
+      if (await appStore.addFolder(name)) return;
       notifyError(new Error(`\u5DF2\u7ECF\u6709\u540D\u4E3A\u201C${name}\u201D\u7684\u6587\u4EF6\u5939`));
     } catch (error) {
       notifyError(error);
     }
-    return null;
   }
-  async function renameFolder(folder, follow = () => void 0) {
+  async function renameFolder(folder) {
     const name = await promptText("\u91CD\u547D\u540D\u6587\u4EF6\u5939", { label: "\u540D\u79F0", value: folder });
     if (!name || name === folder) return;
-    follow(name);
     try {
       if (await appStore.renameFolder(folder, name)) return;
-      follow(folder);
       notifyError(new Error(`\u5DF2\u7ECF\u6709\u540D\u4E3A\u201C${name}\u201D\u7684\u6587\u4EF6\u5939`));
     } catch (error) {
-      follow(folder);
       notifyError(error);
     }
   }
@@ -1658,14 +1900,7 @@
       confirmText: "\u5220\u9664",
       danger: true
     });
-    if (!confirmed) return false;
-    try {
-      await appStore.deleteFolder(folder);
-      return true;
-    } catch (error) {
-      notifyError(error);
-      return false;
-    }
+    if (confirmed) await appStore.deleteFolder(folder).catch(notifyError);
   }
   var init_bookmark_actions = __esm({
     "src/components/bookmark-actions.ts"() {
@@ -1678,9 +1913,6 @@
   });
 
   // src/components/bookmark-dialog.ts
-  function previewSource(href) {
-    return encodeURI(href).replace(/%25([0-9a-f]{2})/gi, "%$1");
-  }
   var BookmarkDialog;
   var init_bookmark_dialog = __esm({
     "src/components/bookmark-dialog.ts"() {
@@ -1713,7 +1945,7 @@
                     <label class="field">
                         <span>\u7F51\u5740</span>
                         <span class="field-with-icon">
-                            <img class="url-preview" src="${DEFAULT_ICON}" alt="">
+                            <img referrerpolicy="no-referrer" class="url-preview" src="${DEFAULT_ICON}" alt="">
                             <input name="url" type="text" inputmode="url" required autocomplete="off" spellcheck="false" placeholder="example.com" ${bookmark ? "" : "autofocus"} value="${escapeHtml(bookmark?.url ?? draft?.url ?? "")}">
                         </span>
                     </label>
@@ -1749,7 +1981,7 @@
           const updatePreview = () => {
             const custom = sanitizeRemoteUrl(iconInput.value.trim(), true);
             const url = normalizeUrl(urlInput.value);
-            preview.src = custom ? previewSource(custom) : url ? faviconUrl(url, 64) : DEFAULT_ICON;
+            preview.src = custom && !isManagedFavicon(custom) ? custom : url ? faviconUrl(url, 64) : DEFAULT_ICON;
           };
           preview.addEventListener("error", () => {
             preview.src = DEFAULT_ICON;
@@ -1824,7 +2056,7 @@
         const url = new URL(String(item.url ?? ""));
         if (!["http:", "https:"].includes(url.protocol)) return;
         const hostname = url.hostname.toLowerCase().replace(/^www\./, "");
-        if (!hostname || hostname === "newtab" || /(^|\.)google\.[a-z.]+$/.test(hostname)) return;
+        if (!hostname || hostname === "newtab" || /^google\.[a-z.]+$/.test(hostname) && url.pathname === "/search") return;
         const host = siteKey(url.href);
         const visits = Math.max(1, Number(item.visitCount) || 1);
         const stats = sites.get(host) ?? {
@@ -1911,12 +2143,22 @@
   function readable(name) {
     return Boolean(name) && name.length <= 18 && !isAddressLike(name);
   }
+  function invalidateHistory() {
+    recentSites = null;
+    historyChanges.dispatchEvent(new Event("clear"));
+  }
   function loadRecentSites() {
-    recentSites ??= searchHistory();
-    recentSites.catch(() => {
-      recentSites = null;
+    if (!watching && chrome.history?.onVisitRemoved) {
+      chrome.history.onVisitRemoved.addListener(invalidateHistory);
+      watching = true;
+    }
+    if (recentSites) return recentSites;
+    const scan = searchHistory();
+    recentSites = scan;
+    scan.catch(() => {
+      if (recentSites === scan) recentSites = null;
     });
-    return recentSites;
+    return scan;
   }
   async function searchHistory() {
     if (!chrome.history?.search) throw new Error("\u6D4F\u89C8\u5668\u672A\u5F00\u653E\u5386\u53F2\u8BB0\u5F55\u8BBF\u95EE");
@@ -1927,13 +2169,15 @@
     });
     return rankSites(items ?? []);
   }
-  var TITLE_SEPARATOR, recentSites;
+  var TITLE_SEPARATOR, recentSites, historyChanges, watching;
   var init_history = __esm({
     "src/core/history.ts"() {
       "use strict";
       init_utils();
       TITLE_SEPARATOR = /\s+[-|–—·]\s+/;
       recentSites = null;
+      historyChanges = new EventTarget();
+      watching = false;
     }
   });
 
@@ -1942,7 +2186,7 @@
     const host = hostOf(url);
     const letter = Array.from(cleanDisplayName(name) || host || "?")[0]?.toUpperCase() ?? "?";
     const [from, to, ink] = TILE_COLORS[hash(host) % TILE_COLORS.length];
-    const image = bookmark ? `<img src="${escapeHtml(bookmarkIcon(bookmark))}" srcset="${escapeHtml(bookmarkIconSrcSet(bookmark))}" sizes="${size}px" data-icon-fallback="${escapeHtml(bookmarkIconFallback(bookmark))}" data-icon-can-upgrade="${bookmarkIconCanUpgrade(bookmark)}" alt="" decoding="async" draggable="false">` : `<img src="${escapeHtml(faviconUrl(url))}" srcset="${escapeHtml(faviconSrcSet(url))}" sizes="${size}px" alt="" loading="lazy" decoding="async" draggable="false">`;
+    const image = bookmark ? `<img referrerpolicy="no-referrer" src="${escapeHtml(bookmarkIcon(bookmark))}" srcset="${escapeHtml(bookmarkIconSrcSet(bookmark))}" sizes="${size}px" data-icon-fallback="${escapeHtml(bookmarkIconFallback(bookmark))}" data-icon-can-upgrade="${bookmarkIconCanUpgrade(bookmark)}" alt="" decoding="async" draggable="false">` : `<img referrerpolicy="no-referrer" src="${escapeHtml(faviconUrl(url))}" srcset="${escapeHtml(faviconSrcSet(url))}" sizes="${size}px" alt="" loading="lazy" decoding="async" draggable="false">`;
     return `<span class="app-icon ${className}" style="--tile-from:${from};--tile-to:${to};--tile-ink:${ink}">${image}<span class="app-letter" aria-hidden="true">${escapeHtml(letter)}</span></span>`;
   }
   function bindSiteIcons(root) {
@@ -2040,6 +2284,8 @@
           this.listeners = new AbortController();
           const { signal } = this.listeners;
           window.addEventListener("resize", this.refit, { signal });
+          historyChanges.addEventListener("clear", this.clearRecent, { signal });
+          for (const element of document.querySelectorAll(".hero, backup-toast")) this.resizeObserver.observe(element);
           document.addEventListener("close", this.onOverlayClosed, { capture: true, signal });
           document.addEventListener("toggle", (event) => {
             if (event.newState === "closed") this.onOverlayClosed();
@@ -2053,21 +2299,53 @@
           this.listeners = null;
           this.resizeObserver.disconnect();
         }
+        scan = 0;
+        viewKey = "";
+        clearRecent = () => {
+          ++this.scan;
+          this.recent = { sites: [], state: "idle", error: "" };
+          if (!this.hidden && appStore.state.settings.layout.showRecent) void this.loadRecent();
+          this.refreshRecent();
+        };
+        refreshRecent() {
+          const group2 = this.querySelector(".is-recent");
+          if (!group2) return;
+          group2.outerHTML = this.recentTemplate();
+          bindSiteIcons(this.querySelector(".is-recent"));
+          this.fit();
+        }
+        key() {
+          const { showBookmarks, showRecent, openInNewTab: openInNewTab2 } = appStore.state.settings.layout;
+          return JSON.stringify([showBookmarks, showRecent, openInNewTab2]);
+        }
+        handleStoreChange(changes) {
+          if (!changes || changes.includes("bookmarks") || changes.includes("folders") || this.key() !== this.viewKey) this.render();
+        }
         render() {
+          this.viewKey = this.key();
           const { showBookmarks, showRecent } = appStore.state.settings.layout;
           this.hidden = !showBookmarks;
+          if (!showRecent) {
+            ++this.scan;
+            this.recent = { sites: [], state: "idle", error: "" };
+            this.querySelector(".is-recent")?.remove();
+          }
           if (this.hidden) return;
+          const scroll = this.querySelector(".index")?.scrollLeft ?? 0;
+          const groups = Map.groupBy(appStore.state.bookmarks, (bookmark) => bookmark.folder);
+          const renderGroup = (folder) => this.groupTemplate(folder, (groups.get(folder) ?? []).sort(compareBookmarks));
           if (showRecent && this.recent.state === "idle") void this.loadRecent();
           const folders = appStore.state.folders.filter((folder) => folder !== ROOT_FOLDER);
           const focus = this.contains(document.activeElement) ? this.lastFocus : null;
           this.innerHTML = `
             <nav class="index" aria-label="\u4E66\u7B7E">
-                ${this.groupTemplate(ROOT_FOLDER)}
-                ${folders.map((folder) => this.groupTemplate(folder)).join("")}
+                ${renderGroup(ROOT_FOLDER)}
+                ${folders.map(renderGroup).join("")}
                 ${showRecent ? this.recentTemplate() : ""}
             </nav>`;
           bindSiteIcons(this);
           this.fit();
+          this.querySelector(".index").scrollLeft = scroll;
           if (focus) {
             this.lastFocus = focus;
             this.restoreFocus();
@@ -2099,9 +2377,9 @@
           const group2 = this.querySelector(`.index-group[data-folder="${CSS.escape(folder)}"]`);
           const target = this.querySelector(`[data-focus-key="${CSS.escape(key)}"]`) ?? group2?.querySelector("[data-bookmark-id], .index-more, [data-add-folder]") ?? this.querySelector("[data-focus-key]");
           target?.focus({ preventScroll: true });
+          target?.scrollIntoView({ block: "nearest", inline: "nearest" });
         }
-        groupTemplate(folder) {
-          const bookmarks = bookmarksIn(folder);
+        groupTemplate(folder, bookmarks) {
           const label = escapeHtml(folderLabel(folder));
           const key = escapeHtml(folder);
           const empty = bookmarks.length ? "" : folder === ROOT_FOLDER && !appStore.state.bookmarks.length ? `<li><button class="index-link index-first" type="button" data-add-folder="${key}" data-focus-key="first">${ICONS.plus}\u6DFB\u52A0\u7B2C\u4E00\u4E2A\u4E66\u7B7E</button></li>` : '<li class="index-note">\u62D6\u4E66\u7B7E\u5230\u8FD9\u91CC</li>';
@@ -2132,7 +2410,7 @@
                 <li><a class="index-link" href="${escapeHtml(site.url)}" ${this.target()} rel="noopener noreferrer" data-recent-index="${index}" title="${escapeHtml(site.host)}">
                     ${siteIcon({ url: site.url, name: site.title }, "index-icon", ICON_SIZE)}<span class="index-name">${escapeHtml(site.title)}</span>
                 </a></li>`).join("") : "";
-          const note = state === "error" ? escapeHtml(this.recent.error) : state === "ready" && !items ? "\u6700\u8FD1 30 \u5929\u6CA1\u6709\u8BB0\u5F55" : state === "ready" ? "" : "\u6B63\u5728\u6574\u7406\u2026";
+          const note = state === "error" ? escapeHtml(this.recent.error) : state === "ready" && !items ? "\u6CA1\u6709\u8FD1\u671F\u8BB0\u5F55" : state === "ready" ? "" : "\u6B63\u5728\u6574\u7406\u2026";
           return `
             <section class="index-group is-recent">
                 <div class="index-heading"><h2 class="index-title">\u5E38\u8BBF\u95EE</h2></div>
@@ -2142,8 +2420,16 @@
         target() {
           return appStore.state.settings.layout.openInNewTab ? 'target="_blank"' : "";
         }
+        availableHeight() {
+          const home = this.closest(".home");
+          const style = getComputedStyle(home);
+          const hero = home.querySelector(".hero");
+          const toast = home.querySelector("backup-toast");
+          const reserve = toast && !toast.hidden && getComputedStyle(toast).position !== "fixed" ? toast.offsetHeight + parseFloat(style.rowGap) : 0;
+          return innerHeight - hero.offsetTop - hero.offsetHeight - parseFloat(style.paddingBottom) - parseFloat(style.rowGap) - reserve - ROW_HEIGHT;
+        }
         sizeKey() {
-          return `${this.getBoundingClientRect().width}x${window.innerHeight}`;
+          return `${this.getBoundingClientRect().width}x${window.innerHeight}:${this.availableHeight()}`;
         }
         /** A window resize and the resize observer both land here; only a real size change refits. */
         refit = () => {
@@ -2159,12 +2445,12 @@
           if (!index) return;
           this.fittedSize = this.sizeKey();
           const longest = Math.max(MIN_ROWS, ...[...index.querySelectorAll(".index-list")].map((list) => list.childElementCount));
-          const maxRows = Math.min(longest, Math.max(MIN_ROWS, Math.floor(window.innerHeight * MAX_HEIGHT_SHARE / ROW_HEIGHT)));
+          const maxRows = Math.min(longest, Math.max(1, Math.floor(Math.min(this.availableHeight(), innerHeight * MAX_HEIGHT_SHARE) / ROW_HEIGHT)));
           const fits = (rows) => {
             index.style.setProperty("--rows", String(rows));
             return index.scrollWidth <= index.clientWidth + 1;
           };
-          let low = MIN_ROWS;
+          let low = Math.min(MIN_ROWS, maxRows);
           let high = maxRows;
           while (low < high) {
             const middle = Math.floor((low + high) / 2);
@@ -2234,7 +2520,6 @@
           event.dataTransfer?.setData(BOOKMARK_TYPE, this.draggingId ?? "");
           if (event.dataTransfer) event.dataTransfer.effectAllowed = "copyMove";
           link.classList.add("is-dragging");
-          this.classList.add("is-dragging");
         };
         /**
          * A bookmark under the pointer takes the drop (reorder): its upper half puts
@@ -2301,7 +2586,6 @@
         }
         onDragEnd = () => {
           this.draggingId = null;
-          this.classList.remove("is-dragging");
           this.querySelectorAll(".is-dragging").forEach((item) => item.classList.remove("is-dragging"));
           this.clearDropTargets();
         };
@@ -2315,13 +2599,17 @@
           this.querySelectorAll(".drop-target").forEach((item) => item.classList.remove("drop-target", "drop-before", "drop-after"));
         }
         async loadRecent() {
+          const token = ++this.scan;
           this.recent = { ...this.recent, state: "loading", error: "" };
           try {
-            this.recent = { sites: await loadRecentSites(), state: "ready", error: "" };
+            const sites = await loadRecentSites();
+            if (token !== this.scan) return;
+            this.recent = { sites, state: "ready", error: "" };
           } catch (error) {
+            if (token !== this.scan) return;
             this.recent = { sites: [], state: "error", error: error instanceof Error && error.message ? error.message : "\u8BFB\u53D6\u6D4F\u89C8\u8BB0\u5F55\u5931\u8D25" };
           }
-          if (this.isConnected) this.render();
+          if (this.isConnected) this.refreshRecent();
         }
       };
     }
@@ -2493,9 +2781,10 @@ fn fragmentMain(@builtin(position) position: vec4f) -> @location(0) vec4f {
         rims = [];
         pointer = { x: -1e4, y: -1e4 };
         initializing = false;
+        enabled = false;
         drawFrame = 0;
         stopWatchingDisplay = null;
-        classObserver = new MutationObserver(() => this.syncVisibility());
+        classObserver = new MutationObserver(() => this.onDisplayChange());
         /** Uniform data for one frame, reused while the pointer moves instead of allocated per frame. */
         frameData = new Float32Array(FRAME_FLOATS);
         rimData = new Float32Array(MAX_RIMS * RIM_FLOATS);
@@ -2507,21 +2796,30 @@ fn fragmentMain(@builtin(position) position: vec4f) -> @location(0) vec4f {
           this.classObserver.observe(document.body, { attributeFilter: ["class"] });
           this.stopWatchingDisplay = onHdrDisplayChange(this.onDisplayChange);
           window.addEventListener("resize", this.onResize);
-          this.onResize();
-          void this.initialize();
+          this.onDisplayChange();
         }
         disconnect() {
           this.classObserver.disconnect();
           this.stopWatchingDisplay?.();
           this.stopWatchingDisplay = null;
           window.removeEventListener("resize", this.onResize);
+          this.enabled = false;
+          this.release();
+        }
+        release() {
           cancelAnimationFrame(this.drawFrame);
           this.drawFrame = 0;
+          this.context?.unconfigure?.();
           this.device?.destroy?.();
+          this.context = this.frameBuffer = this.rimBuffer = this.pipeline = this.bindGroup = null;
+          this.rims = [];
+          this.canvas.dataset.hdrCount = "0";
+          this.canvas.dataset.hdrRenderer = "disabled";
           this.device = null;
           this.canvas.classList.remove("is-visible");
         }
         update(rims, pointer) {
+          if (!rims.length && !this.rims.length && this.canvas.dataset.hdrCount === "0") return;
           this.rims = rims.slice(0, MAX_RIMS);
           this.pointer = pointer;
           this.canvas.dataset.hdrCount = String(this.rims.length);
@@ -2530,10 +2828,15 @@ fn fragmentMain(@builtin(position) position: vec4f) -> @location(0) vec4f {
           this.draw();
         }
         onDisplayChange = () => {
-          if (isHdrDisplay()) void this.initialize();
-          this.syncVisibility();
+          const enabled = isHdrDisplay() && document.body.classList.contains("hdr-highlights");
+          if (this.enabled === enabled) return;
+          this.enabled = enabled;
+          if (!enabled) return this.release();
+          this.onResize();
+          void this.initialize();
         };
         onResize = () => {
+          if (!this.enabled) return;
           const ratio = Math.max(1, window.devicePixelRatio || 1);
           const scale = Math.min(ratio, Math.sqrt(MAX_PIXELS / Math.max(1, innerWidth * innerHeight)));
           this.canvas.width = Math.max(1, Math.round(innerWidth * scale));
@@ -2541,20 +2844,23 @@ fn fragmentMain(@builtin(position) position: vec4f) -> @location(0) vec4f {
           this.scheduleDraw();
         };
         async initialize() {
-          if (this.device || this.initializing || !isHdrDisplay()) return;
+          if (this.device || this.initializing || !this.enabled) return;
           if (!("gpu" in navigator)) {
             this.canvas.dataset.hdrRenderer = "unavailable";
             return;
           }
           this.initializing = true;
+          let pending;
           try {
             const gpu = navigator.gpu;
             const adapter = await gpu?.requestAdapter();
+            if (!this.enabled) return;
             if (!adapter) {
               this.canvas.dataset.hdrRenderer = "unavailable";
               return;
             }
-            const device = await adapter.requestDevice();
+            const device = pending = await adapter.requestDevice();
+            if (!this.enabled) return;
             const context = this.canvas.getContext("webgpu");
             if (!context) {
               this.canvas.dataset.hdrRenderer = "unavailable";
@@ -2587,6 +2893,7 @@ fn fragmentMain(@builtin(position) position: vec4f) -> @location(0) vec4f {
               ]
             });
             this.device = device;
+            pending = null;
             this.context = context;
             this.pipeline = pipeline;
             this.frameBuffer = frameBuffer;
@@ -2603,6 +2910,7 @@ fn fragmentMain(@builtin(position) position: vec4f) -> @location(0) vec4f {
           } catch {
             this.canvas.dataset.hdrRenderer = "unavailable";
           } finally {
+            pending?.destroy?.();
             this.initializing = false;
           }
         }
@@ -2649,7 +2957,7 @@ fn fragmentMain(@builtin(position) position: vec4f) -> @location(0) vec4f {
           });
           pass.setPipeline(this.pipeline);
           pass.setBindGroup(0, this.bindGroup);
-          pass.draw(3);
+          if (this.rims.length) pass.draw(3);
           pass.end();
           this.device.queue.submit([encoder.finish()]);
         }
@@ -2820,8 +3128,19 @@ fn fragmentMain(@builtin(position) position: vec4f) -> @location(0) vec4f {
         });
         /** Added or removed controls are picked up here; class and visibility changes only re-measure. */
         mutationObserver = new MutationObserver((records) => {
-          if (records.some((record) => record.type === "childList")) this.scan();
-          this.wake();
+          let scan = false;
+          let moved = false;
+          const includesGlass = (node) => node instanceof Element && (node.matches(GLASS_SELECTOR) || node.querySelector(GLASS_SELECTOR));
+          for (const record of records) {
+            if (record.type === "childList") {
+              scan ||= [...record.addedNodes, ...record.removedNodes].some(includesGlass);
+            } else if (record.target === document.body) {
+              if (!document.body.classList.contains("reduce-transparency")) this.tracked.forEach((_, element) => this.refract(element));
+              moved = true;
+            } else if (includesGlass(record.target)) moved = true;
+          }
+          if (scan) this.scan();
+          if (scan || moved) this.wake();
         });
         listeners = null;
         hovered = null;
@@ -2863,6 +3182,8 @@ fn fragmentMain(@builtin(position) position: vec4f) -> @location(0) vec4f {
           cancelAnimationFrame(this.frame);
           this.frame = 0;
           this.hdr.disconnect();
+          this.filters.clear();
+          this.tracked.clear();
         }
         /** Picks up glass controls added since the last look and forgets removed ones. */
         scan() {
@@ -2880,6 +3201,7 @@ fn fragmentMain(@builtin(position) position: vec4f) -> @location(0) vec4f {
         }
         /** Points the control's backdrop at a filter built for its exact size and corner radius. */
         refract(element) {
+          if (document.body.classList.contains("reduce-transparency")) return;
           const state = this.tracked.get(element);
           const width = element.offsetWidth;
           const height = element.offsetHeight;
@@ -2977,7 +3299,7 @@ fn fragmentMain(@builtin(position) position: vec4f) -> @location(0) vec4f {
 
   // src/components/search-box.ts
   function siteRow(site) {
-    return { kind: "site", title: site.title, subtitle: `${site.host} \xB7 \u8FD1 30 \u5929 ${site.count} \u6B21`, url: site.url };
+    return { kind: "site", title: site.title, subtitle: `${site.host} \xB7 \u8FD1\u671F\u5E38\u8BBF\u95EE`, url: site.url };
   }
   function rowIcon(row) {
     if (row.kind === "web") return `<span class="row-icon row-icon-plain">${ICONS.search}</span>`;
@@ -2992,10 +3314,6 @@ fn fragmentMain(@builtin(position) position: vec4f) -> @location(0) vec4f {
     if (host.startsWith(query) || title.startsWith(query)) return 3;
     if (host.includes(query) || title.includes(query)) return 2;
     return url.toLowerCase().includes(query) ? 1 : 0;
-  }
-  function looksLikeUrl(value) {
-    if (/\s/.test(value)) return false;
-    return /^[a-z][a-z\d+.-]*:\/\//i.test(value) || /^localhost(:\d+)?(\/|$)/i.test(value) || /^\d{1,3}(\.\d{1,3}){3}(:\d+)?(\/\S*)?$/.test(value) || /^[\w-]+(\.[\w-]+)*\.[a-z]{2,}(:\d+)?(\/\S*)?$/i.test(value);
   }
   var ENGINES, SHORTCUT_LABEL, ENGINE_ORDER, GROUP_TITLES, ROW_ICON_SIZE, SearchBox;
   var init_search_box = __esm({
@@ -3020,17 +3338,41 @@ fn fragmentMain(@builtin(position) position: vec4f) -> @location(0) vec4f {
       GROUP_TITLES = { url: "\u7F51\u5740", bookmark: "\u4E66\u7B7E", site: "\u5E38\u8BBF\u95EE", web: "\u641C\u7D22\u7F51\u7EDC", recent: "\u6700\u8FD1\u641C\u7D22" };
       ROW_ICON_SIZE = 20;
       SearchBox = class extends StoreElement {
-        observedChanges = ["settings.layout"];
+        observedChanges = ["settings.layout", "bookmarks", "folders", "recentSearches"];
         engine = "google";
         rows = [];
         selected = 0;
         sites = [];
         /** Shown by the keyboard shortcut while the setting keeps the field hidden. */
         summoned = false;
+        scan = 0;
+        showRecent = false;
+        connectedCallback() {
+          historyChanges.addEventListener("clear", this.clearHistory);
+          super.connectedCallback();
+        }
+        disconnectedCallback() {
+          super.disconnectedCallback();
+          historyChanges.removeEventListener("clear", this.clearHistory);
+          ++this.scan;
+        }
+        clearHistory = () => {
+          ++this.scan;
+          this.sites = [];
+          this.renderResults(true);
+          if (this.hasFocus && this.showRecent) void this.loadSites();
+        };
         render() {
           const { showSearch } = appStore.state.settings.layout;
           this.hidden = !showSearch && !this.summoned;
-          if (this.querySelector(".search-field")) return;
+          const changed = this.showRecent !== appStore.state.settings.layout.showRecent;
+          this.showRecent = appStore.state.settings.layout.showRecent;
+          if (changed && !this.showRecent) invalidateHistory();
+          if (this.querySelector(".search-field")) {
+            this.renderResults(true);
+            if (changed && this.hasFocus && this.showRecent) void this.loadSites();
+            return;
+          }
           this.innerHTML = `
             <search class="search-box">
                 <label class="glass search-field" data-glass>
@@ -3111,16 +3453,18 @@ fn fragmentMain(@builtin(position) position: vec4f) -> @location(0) vec4f {
         /** Frequent sites join the suggestions once history has been read; without history access they simply stay out. */
         async loadSites() {
           try {
-            this.sites = await loadRecentSites();
+            const token = ++this.scan;
+            const sites = await loadRecentSites();
+            if (token !== this.scan || !this.showRecent) return;
+            this.sites = sites;
           } catch {
             return;
           }
-          if (this.hasFocus) this.renderResults();
+          this.renderResults(true);
         }
         async forget(query) {
           try {
             await appStore.removeRecentSearch(query);
-            this.renderResults();
           } catch (error) {
             notifyError(error);
           }
@@ -3167,10 +3511,8 @@ fn fragmentMain(@builtin(position) position: vec4f) -> @location(0) vec4f {
             appStore.state.recentSearches.slice(0, 5).forEach((item) => rows.push({ kind: "recent", title: item, subtitle: "", query: item }));
             return rows;
           }
-          if (looksLikeUrl(raw)) {
-            const url = normalizeUrl(raw);
-            if (url) rows.push({ kind: "url", title: hostOf(url) || url, subtitle: url, url });
-          }
+          const url = addressFromInput(raw);
+          if (url) rows.push({ kind: "url", title: hostOf(url) || url, subtitle: url, url });
           const bookmarks = appStore.state.bookmarks.map((bookmark) => ({ bookmark, score: matchScore(query, bookmarkName(bookmark), bookmark.url) })).filter((item) => item.score > 0).sort((left, right) => right.score - left.score).slice(0, 5);
           bookmarks.forEach(({ bookmark }) => rows.push({
             kind: "bookmark",
@@ -3187,9 +3529,15 @@ fn fragmentMain(@builtin(position) position: vec4f) -> @location(0) vec4f {
           appStore.state.recentSearches.filter((item) => item.toLowerCase().includes(query) && item.toLowerCase() !== query).slice(0, 4).forEach((item) => rows.push({ kind: "recent", title: item, subtitle: "", query: item }));
           return rows;
         }
-        renderResults() {
+        renderResults(preserve = false) {
           if (!this.hasFocus) return;
+          const previous = this.rows[this.selected];
           this.rows = this.buildRows();
+          if (preserve && previous) {
+            const key = (row) => row.kind === "bookmark" ? String(row.bookmark.id) : "url" in row ? row.url : row.query;
+            const index = this.rows.findIndex((row) => row.kind === previous.kind && key(row) === key(previous));
+            this.selected = Math.max(0, index);
+          }
           this.selected = Math.min(this.selected, Math.max(0, this.rows.length - 1));
           this.results.innerHTML = [...Map.groupBy(this.rows.entries(), ([, row]) => row.kind)].map(([kind, entries]) => `
             <div role="group" aria-labelledby="search-group-${kind}">
@@ -3203,14 +3551,14 @@ fn fragmentMain(@builtin(position) position: vec4f) -> @location(0) vec4f {
             </div>`).join("");
           this.results.hidden = !this.rows.length;
           this.input.setAttribute("aria-expanded", String(!this.results.hidden));
-          this.classList.toggle("is-open", !this.results.hidden);
           bindSiteIcons(this.results);
           this.syncEngine();
           this.select(this.selected);
         }
         closeResults() {
           this.results.hidden = true;
-          this.classList.remove("is-open");
+          this.results.replaceChildren();
+          this.rows = [];
           this.input.setAttribute("aria-expanded", "false");
           this.input.removeAttribute("aria-activedescendant");
           this.querySelector(".ghost-typed").textContent = "";
@@ -3249,28 +3597,29 @@ fn fragmentMain(@builtin(position) position: vec4f) -> @location(0) vec4f {
             void this.search(row.query, background);
             return;
           }
-          this.go(row.url, background || appStore.state.settings.layout.openInNewTab || new URL(row.url).protocol === "chrome-extension:");
+          void this.go(row.url, background, appStore.state.settings.layout.openInNewTab || new URL(row.url).protocol === "chrome-extension:");
         }
         /** ⌘/Ctrl+Enter or ⌘/Ctrl-click opens the result in a background tab and keeps this page. */
-        go(url, newTab) {
-          if (!newTab) {
+        async go(url, background, newTab = false) {
+          if (!background && !newTab) {
             window.location.href = url;
             return;
           }
-          void openInNewTab(url);
+          const input = this.input.value;
+          if (!await openInNewTab(url, background) || this.input.value !== input) return;
           this.input.value = "";
           this.input.blur();
         }
         /** A failed save of the recent search never stops the search itself. */
-        async search(query, newTab = false) {
-          const target = `${ENGINES[this.engine].url}${encodeURIComponent(query)}`;
+        async search(query, background = false) {
+          const target = `${ENGINES[this.engine].url}${encodeURIComponent(query.toWellFormed())}`;
           if (appStore.state.settings.layout.saveSearches) {
             try {
               await appStore.saveRecentSearch(query);
             } catch {
             }
           }
-          this.go(target, newTab);
+          await this.go(target, background);
         }
         cycleEngine(step) {
           const index = ENGINE_ORDER.indexOf(this.engine);
@@ -3327,7 +3676,7 @@ fn fragmentMain(@builtin(position) position: vec4f) -> @location(0) vec4f {
     return limit * (1 / (1 - ratio) - 1);
   }
   function isControl(target) {
-    return target instanceof Element && Boolean(target.closest("a, button, input, label, select, textarea, [data-glass], bookmark-index, search-box, status-strip, dashboard-header, backup-toast, settings-panel, bookmark-dialog, .context-menu, .modal-backdrop"));
+    return target instanceof Element && Boolean(target.closest("a, button, input, label, select, textarea, [data-glass], bookmark-index, search-box, status-strip, dashboard-header, backup-toast, settings-panel, bookmark-dialog, .context-menu"));
   }
   var MAX_SCALE, SNAP, PINCH_UNITS, MAX_PINCH_STEP, GESTURE_END_MS, COAST_STEPS, STRETCH_OVER, STRETCH_UNDER, STIFFNESS, DAMPING, WallpaperFramer;
   var init_wallpaper_framing = __esm({
@@ -3512,8 +3861,8 @@ fn fragmentMain(@builtin(position) position: vec4f) -> @location(0) vec4f {
           this.interacting = false;
           const minimum = this.minScale();
           let scale = clamp2(this.view.scale, minimum, MAX_SCALE);
-          if (Math.abs(scale - 1) < SNAP) scale = 1;
-          else if (scale / minimum - 1 < SNAP) scale = minimum;
+          if (scale / minimum - 1 < SNAP && scale - minimum < Math.abs(scale - 1)) scale = minimum;
+          else if (Math.abs(scale - 1) < SNAP) scale = 1;
           this.settleTo(this.clamped(this.zoomedAbout(this.view, scale, this.focus)));
         };
         stop() {
@@ -3721,6 +4070,7 @@ fn fragmentMain(@builtin(position) position: vec4f) -> @location(0) vec4f {
     "src/components/settings-panel.ts"() {
       "use strict";
       init_backup_service();
+      init_coordinator();
       init_media_store();
       init_storage();
       init_store();
@@ -3742,14 +4092,19 @@ fn fragmentMain(@builtin(position) position: vec4f) -> @location(0) vec4f {
       ];
       SettingsPanel = class extends StoreElement {
         observedChanges = ["settings.appearance", "settings.wallpaper", "settings.layout", "bookmarks", "folders"];
+        narrow = matchMedia("(max-width: 760px)");
+        orient = () => this.querySelector(".settings-nav")?.setAttribute("aria-orientation", this.narrow.matches ? "horizontal" : "vertical");
         openState = false;
         activePane = "appearance";
         previewUrl = "";
         previewToken = 0;
         dataToken = 0;
+        mediaUsageKey = "";
         stopWatchingDisplay = null;
         connectedCallback() {
           super.connectedCallback();
+          this.orient();
+          this.narrow.addEventListener("change", this.orient);
           this.stopWatchingDisplay = onHdrDisplayChange(() => this.syncHdrDescription());
           document.addEventListener("paste", this.onPaste);
         }
@@ -3759,9 +4114,9 @@ fn fragmentMain(@builtin(position) position: vec4f) -> @location(0) vec4f {
           this.openState = true;
           this.syncHdrDescription();
           this.syncDateExamples();
+          this.syncControls(appStore.state.settings);
           dialog.showModal();
-          void this.refreshPreview();
-          void this.refreshData();
+          this.refreshVisible();
           afterMotion(dialog, () => {
             if (this.openState) this.querySelector('.settings-nav-item[aria-selected="true"]')?.focus();
           });
@@ -3777,11 +4132,12 @@ fn fragmentMain(@builtin(position) position: vec4f) -> @location(0) vec4f {
           this.stopWatchingDisplay?.();
           this.stopWatchingDisplay = null;
           document.removeEventListener("paste", this.onPaste);
-          if (this.previewUrl) URL.revokeObjectURL(this.previewUrl);
+          this.narrow.removeEventListener("change", this.orient);
+          this.releasePreview();
         }
         handleStoreChange() {
           this.syncControls(appStore.state.settings);
-          if (this.openState) void this.refreshData();
+          if (this.openState) this.refreshVisible();
         }
         render() {
           const settings = appStore.state.settings;
@@ -3837,10 +4193,10 @@ fn fragmentMain(@builtin(position) position: vec4f) -> @location(0) vec4f {
                 ${toggleRow("showClock", "\u65F6\u95F4\u4E0E\u65E5\u671F")}
                 ${toggleRow("showSearch", "\u641C\u7D22\u680F", `\u5173\u95ED\u540E\u4ECD\u53EF\u7528 ${SHORTCUT_LABEL} \u547C\u51FA`)}
                 ${toggleRow("showBookmarks", "\u4E66\u7B7E")}
-                ${toggleRow("showStatus", "\u72B6\u6001\u80F6\u56CA", "\u53EA\u5728\u64AD\u653E\u5A92\u4F53\u3001\u4E0B\u8F7D\u6216\u4F7F\u7528\u7535\u6C60\u65F6\u51FA\u73B0")}
+                ${toggleRow("showStatus", "\u72B6\u6001\u80F6\u56CA", "\u64AD\u653E\u5A92\u4F53\u3001\u4E0B\u8F7D\u3001\u4F7F\u7528\u7535\u6C60\u6216\u5145\u7535\u672A\u6EE1\u65F6\u51FA\u73B0")}
             `)}
             ${group("\u4E66\u7B7E", `
-                ${toggleRow("showRecent", "\u5E38\u8BBF\u95EE\u7F51\u7AD9", "\u6839\u636E\u672C\u673A\u6700\u8FD1 30 \u5929\u7684\u6D4F\u89C8\u8BB0\u5F55\u751F\u6210\uFF0C\u6392\u5728\u4E66\u7B7E\u6700\u540E\uFF0C\u4E5F\u51FA\u73B0\u5728\u641C\u7D22\u4E2D")}
+                ${toggleRow("showRecent", "\u5E38\u8BBF\u95EE\u7F51\u7AD9", "\u6839\u636E Chrome \u8FD1\u671F\u5386\u53F2\u8BB0\u5F55\u4F30\u7B97\uFF0C\u6392\u5728\u4E66\u7B7E\u6700\u540E\uFF0C\u4E5F\u51FA\u73B0\u5728\u641C\u7D22\u4E2D")}
                 ${toggleRow("openInNewTab", "\u5728\u65B0\u6807\u7B7E\u9875\u6253\u5F00\u4E66\u7B7E")}
             `)}
             ${group("\u641C\u7D22", `
@@ -3883,10 +4239,11 @@ fn fragmentMain(@builtin(position) position: vec4f) -> @location(0) vec4f {
           return pane("data", "\u6570\u636E", `
             ${group("", `
                 ${infoRow("Chrome \u540C\u6B65", '<span class="sync-summary"></span>', '<span class="row-value sync-usage"></span>')}
-                ${infoRow("\u672C\u5730\u5A92\u4F53", "\u89C6\u9891\u4E0E\u56FE\u7247\u58C1\u7EB8\u4FDD\u5B58\u5728\u672C\u673A\uFF0C\u4E0D\u5360\u7528\u540C\u6B65\u7A7A\u95F4", '<span class="row-value media-usage"></span>')}
+                ${infoRow("\u672C\u5730\u5A92\u4F53", "\u89C6\u9891\u4E0E\u56FE\u7247\u58C1\u7EB8\u4FDD\u5B58\u5728\u672C\u673A\uFF0C\u4E0D\u5360\u7528\u540C\u6B65\u7A7A\u95F4", '<span class="row-value media-usage"></span><button class="pill-button" data-recover="image" hidden>\u627E\u56DE\u56FE\u7247</button><button class="pill-button" data-recover="video" hidden>\u627E\u56DE\u89C6\u9891</button>')}
             `)}
             ${group("\u5907\u4EFD", `
                 ${infoRow("\u5BFC\u51FA\u5907\u4EFD", "\u4E66\u7B7E\u3001\u8BBE\u7F6E\u548C\u672C\u5730\u58C1\u7EB8\uFF0C\u4E00\u4E2A JSON \u6587\u4EF6", '<button class="pill-button export-data" type="button">\u5BFC\u51FA\u2026</button>')}
+                ${infoRow("\u4E0D\u542B\u58C1\u7EB8\u7684\u5907\u4EFD", "\u4EC5\u5BFC\u51FA\u4E66\u7B7E\u3001\u8BBE\u7F6E\u548C\u6700\u8FD1\u641C\u7D22\uFF0C\u6062\u590D\u65F6\u4FDD\u7559\u672C\u673A\u58C1\u7EB8", '<button class="pill-button export-small" type="button">\u4EC5\u5BFC\u51FA\u6570\u636E\u2026</button>')}
                 ${infoRow("\u4ECE\u5907\u4EFD\u6062\u590D", "\u4F1A\u8986\u76D6\u5F53\u524D\u6570\u636E\uFF0C\u5EFA\u8BAE\u5148\u5BFC\u51FA\u4E00\u4EFD", '<span class="file-pick import-data"><button class="pill-button" type="button">\u5BFC\u5165\u2026</button><input type="file" accept="application/json,.json" hidden></span>')}
                 ${toggleRow("backupReminder", "\u6BCF\u6708\u63D0\u9192\u6211\u5907\u4EFD")}
             `)}
@@ -3899,6 +4256,10 @@ fn fragmentMain(@builtin(position) position: vec4f) -> @location(0) vec4f {
           const dialog = this.dialog;
           dialog.addEventListener("close", () => {
             this.openState = false;
+            this.clearSearch();
+            this.releasePreview();
+            ++this.dataToken;
+            this.mediaUsageKey = "";
           });
           this.querySelector(".settings-close")?.addEventListener("click", () => this.close());
           const nav = this.querySelector(".settings-nav");
@@ -3910,7 +4271,8 @@ fn fragmentMain(@builtin(position) position: vec4f) -> @location(0) vec4f {
           });
           nav.addEventListener("keydown", (event) => {
             const index = PANES.findIndex(([pane2]) => pane2 === this.activePane);
-            const target = { ArrowDown: index + 1, ArrowUp: index - 1, Home: 0, End: PANES.length - 1 }[event.key];
+            const [prev, nextKey] = this.narrow.matches ? ["ArrowLeft", "ArrowRight"] : ["ArrowUp", "ArrowDown"];
+            const target = { [nextKey]: index + 1, [prev]: index - 1, Home: 0, End: PANES.length - 1 }[event.key];
             if (target === void 0) return;
             event.preventDefault();
             const next = PANES[(target + PANES.length) % PANES.length][0];
@@ -3920,10 +4282,11 @@ fn fragmentMain(@builtin(position) position: vec4f) -> @location(0) vec4f {
           });
           const search = this.querySelector(".settings-search input");
           search.addEventListener("input", () => this.filter(search.value));
-          search.addEventListener("keydown", (event) => {
+          dialog.addEventListener("keydown", (event) => {
             if (event.key !== "Escape" || !search.value) return;
             event.preventDefault();
             this.clearSearch();
+            search.focus();
           });
         }
         bindControls() {
@@ -3968,7 +4331,11 @@ fn fragmentMain(@builtin(position) position: vec4f) -> @location(0) vec4f {
             input.addEventListener("blur", endPreview);
             input.addEventListener("change", () => {
               endPreview();
-              void appStore.updateSettings("wallpaper", { [input.name]: Number(input.value) }).catch(notifyError);
+              void appStore.updateSettings("wallpaper", { [input.name]: Number(input.value) }).catch((error) => {
+                this.syncControls(appStore.state.settings);
+                document.querySelector("wallpaper-surface")?.restorePreview();
+                notifyError(error);
+              });
             });
           });
           const upload = this.querySelector(".upload-wallpaper input");
@@ -3994,7 +4361,17 @@ fn fragmentMain(@builtin(position) position: vec4f) -> @location(0) vec4f {
             document.querySelector("wallpaper-surface")?.resetFraming();
             this.querySelector(".upload-wallpaper button")?.focus();
           });
-          this.querySelector(".export-data")?.addEventListener("click", () => void backupService.createBackup().catch(notifyError));
+          this.querySelectorAll(".export-data, .export-small").forEach((button) => {
+            button.addEventListener("click", () => void this.withBusy(button, () => backupService.createBackup(button.matches(".export-data"))));
+          });
+          this.querySelectorAll("[data-recover]").forEach((button) => {
+            button.addEventListener("click", () => void this.withBusy(button, async () => {
+              const kind = button.dataset.recover === "video" ? "video" : "image";
+              const blob = await exclusive(() => mediaStore.get(kind));
+              if (!blob) throw new Error("\u627E\u4E0D\u5230\u672C\u673A\u58C1\u7EB8\u6587\u4EF6");
+              await useLocalWallpaper(new File([blob], kind === "video" ? "recovered.webm" : "recovered.png", { type: blob.type }));
+            }));
+          });
           this.querySelector(".import-data input")?.addEventListener("change", (event) => {
             const input = event.target;
             const file = input.files?.[0];
@@ -4016,7 +4393,7 @@ fn fragmentMain(@builtin(position) position: vec4f) -> @location(0) vec4f {
           });
           const content = this.querySelector(".settings-content");
           if (content) content.scrollTop = 0;
-          if (target === "wallpaper") void this.refreshPreview();
+          this.refreshVisible();
         }
         /** The example dates on the 日期 buttons follow the day the window is opened, not the day the tab was. */
         syncDateExamples() {
@@ -4059,6 +4436,7 @@ fn fragmentMain(@builtin(position) position: vec4f) -> @location(0) vec4f {
             total += paneMatches;
           });
           this.querySelector(".settings-empty").textContent = total ? "" : `\u6CA1\u6709\u627E\u5230\u201C${value.trim()}\u201D`;
+          this.refreshVisible();
         }
         clearSearch() {
           const input = this.querySelector(".settings-search input");
@@ -4129,7 +4507,6 @@ fn fragmentMain(@builtin(position) position: vec4f) -> @location(0) vec4f {
           if (reset) reset.hidden = wallpaper.type === "gradient";
           const resetFraming = this.querySelector(".reset-framing");
           if (resetFraming) resetFraming.hidden = isDefault(wallpaper.framing);
-          if (this.openState) void this.refreshPreview();
         }
         async withBusy(control, task) {
           if (control.classList.contains("is-busy")) return;
@@ -4155,6 +4532,7 @@ fn fragmentMain(@builtin(position) position: vec4f) -> @location(0) vec4f {
             else if (name === "searchEngine") await appStore.updateSettings("layout", { searchEngine: value });
             else if (name === "wallpaperKind") this.pickWallpaper(value);
           } catch (error) {
+            this.syncControls(appStore.state.settings);
             notifyError(error);
           }
         }
@@ -4219,8 +4597,35 @@ fn fragmentMain(@builtin(position) position: vec4f) -> @location(0) vec4f {
             else if (["idleHide", "pauseOnBattery", "pauseWhenHidden", "sound"].includes(name)) await appStore.updateSettings("wallpaper", { [name]: checked });
             else await appStore.updateSettings("layout", { [name]: checked });
           } catch (error) {
+            this.syncControls(appStore.state.settings);
             notifyError(error);
           }
+        }
+        refreshVisible() {
+          if (this.wallpaperCardVisible) void this.refreshPreview();
+          else this.releasePreview();
+          if (this.openState && this.querySelector('.settings-pane[data-pane="data"]:not([hidden])')) void this.refreshData();
+          else {
+            ++this.dataToken;
+            this.mediaUsageKey = "";
+          }
+        }
+        releasePreview() {
+          ++this.previewToken;
+          const host = this.querySelector(".wallpaper-preview-media");
+          if (host) {
+            const video = host.querySelector("video");
+            if (video) {
+              video.pause();
+              video.removeAttribute("src");
+              video.load();
+            }
+            host.replaceChildren();
+            host.style.backgroundImage = "";
+            delete host.dataset.key;
+          }
+          if (this.previewUrl) URL.revokeObjectURL(this.previewUrl);
+          this.previewUrl = "";
         }
         /** Mirrors the live wallpaper into the preview card without re-downloading anything. */
         async refreshPreview() {
@@ -4230,18 +4635,17 @@ fn fragmentMain(@builtin(position) position: vec4f) -> @location(0) vec4f {
           const { type, value } = wallpaper;
           const key = `${type}:${value}`;
           if (host.dataset.key === key) return;
-          const token = ++this.previewToken;
+          this.releasePreview();
+          host.dataset.key = key;
+          const token = this.previewToken;
           let blob = null;
           try {
-            if (type === "local" || type === "video") blob = await mediaStore.get(type === "video" ? "video" : "image");
+            if (type === "local" || type === "video") blob = await exclusive(() => mediaStore.get(type === "video" ? "video" : "image"));
           } catch {
           }
           if (token !== this.previewToken) return;
-          if (this.previewUrl) URL.revokeObjectURL(this.previewUrl);
           this.previewUrl = blob ? URL.createObjectURL(blob) : "";
-          host.dataset.key = key;
-          host.replaceChildren();
-          host.style.backgroundImage = "";
+          if (!blob && type !== "gradient") delete host.dataset.key;
           host.classList.toggle("is-scene", type === "gradient");
           const name = this.querySelector(".wallpaper-name");
           const meta = this.querySelector(".wallpaper-meta");
@@ -4249,11 +4653,12 @@ fn fragmentMain(@builtin(position) position: vec4f) -> @location(0) vec4f {
           duration.hidden = true;
           name.textContent = wallpaperLabel(wallpaper);
           const size = blob ? ` \xB7 ${formatBytes(blob.size)}` : "";
-          meta.textContent = type === "gradient" ? "\u5185\u7F6E\u52A8\u6001\u573A\u666F \xB7 \u4E0D\u5360\u7528\u4EFB\u4F55\u5B58\u50A8" : `${type === "video" ? "\u89C6\u9891" : "\u56FE\u7247"}${size} \xB7 \u5DF2\u4FDD\u5B58\u5230\u672C\u673A`;
+          meta.textContent = type === "gradient" ? "\u5185\u7F6E\u52A8\u6001\u573A\u666F \xB7 \u4E0D\u5360\u7528\u4EFB\u4F55\u5B58\u50A8" : !blob ? "\u65E0\u6CD5\u8BFB\u53D6\u672C\u673A\u58C1\u7EB8" : `${type === "video" ? "\u89C6\u9891" : "\u56FE\u7247"}${size} \xB7 \u5DF2\u4FDD\u5B58\u5230\u672C\u673A`;
           if (type === "video" && this.previewUrl) {
             const video = document.createElement("video");
-            Object.assign(video, { src: this.previewUrl, muted: true, loop: true, autoplay: true, playsInline: true });
+            Object.assign(video, { src: this.previewUrl, muted: true, preload: "metadata", playsInline: true });
             video.addEventListener("loadedmetadata", () => {
+              if (token !== this.previewToken) return;
               meta.textContent = `\u89C6\u9891 \xB7 ${video.videoWidth}\xD7${video.videoHeight}${size} \xB7 \u5DF2\u4FDD\u5B58\u5230\u672C\u673A`;
               duration.textContent = `${formatDuration(video.duration)} \u5FAA\u73AF`;
               duration.hidden = !Number.isFinite(video.duration);
@@ -4263,7 +4668,7 @@ fn fragmentMain(@builtin(position) position: vec4f) -> @location(0) vec4f {
             host.style.backgroundImage = `url("${this.previewUrl}")`;
             const image = new Image();
             image.onload = () => {
-              meta.textContent = `${wallpaperLabel(wallpaper)} \xB7 ${image.naturalWidth}\xD7${image.naturalHeight}${size} \xB7 \u5DF2\u4FDD\u5B58\u5230\u672C\u673A`;
+              if (token === this.previewToken) meta.textContent = `${wallpaperLabel(wallpaper)} \xB7 ${image.naturalWidth}\xD7${image.naturalHeight}${size} \xB7 \u5DF2\u4FDD\u5B58\u5230\u672C\u673A`;
             };
             image.src = this.previewUrl;
           }
@@ -4273,28 +4678,45 @@ fn fragmentMain(@builtin(position) position: vec4f) -> @location(0) vec4f {
           const { bookmarks, folders } = appStore.state;
           const summary = this.querySelector(".sync-summary");
           if (summary) summary.textContent = `${bookmarks.length} \u4E2A\u4E66\u7B7E \xB7 ${folders.length - 1} \u4E2A\u6587\u4EF6\u5939`;
+          const { type, value } = appStore.state.settings.wallpaper;
+          const mediaKey = type + ":" + value;
+          const needMedia = this.mediaUsageKey !== mediaKey && Boolean(this.querySelector(".media-usage")?.getClientRects().length);
           const [bytes, media] = await Promise.all([
             storageBytesInUse(),
-            mediaStore.snapshot().then(({ image, video }) => [image, video]).catch(() => [null, null])
+            needMedia ? exclusive(() => mediaStore.snapshot()).catch(() => null) : null
           ]);
           if (token !== this.dataToken) return;
           const usage = this.querySelector(".sync-usage");
-          if (usage) usage.textContent = bytes === null ? "" : `\u5DF2\u7528 ${formatBytes(bytes)} / 100 KB`;
+          if (usage) usage.textContent = bytes === null ? "\u7528\u91CF\u672A\u77E5" : `\u5DF2\u7528 ${formatBytes(bytes)} / 100 KB`;
+          if (!needMedia) return;
+          if (media) this.mediaUsageKey = mediaKey;
           const mediaUsage = this.querySelector(".media-usage");
           if (mediaUsage) {
-            const total = media.reduce((sum, blob) => sum + (blob?.size ?? 0), 0);
-            mediaUsage.textContent = total ? formatBytes(total) : "\u65E0";
+            const total = (media?.image?.size ?? 0) + (media?.video?.size ?? 0);
+            this.querySelectorAll("[data-recover]").forEach((button) => {
+              button.hidden = appStore.state.settings.wallpaper.type !== "gradient" || !media?.[button.dataset.recover];
+            });
+            const estimate = this.querySelector(".export-data")?.closest(".setting-row")?.querySelector(".row-sub");
+            if (estimate) estimate.textContent = total ? `\u542B\u58C1\u7EB8\u7EA6 ${formatBytes(Math.ceil(total / 3) * 4 + (bytes ?? 0))}\uFF0C\u5927\u6587\u4EF6\u5EFA\u8BAE\u4EC5\u5BFC\u51FA\u6570\u636E` : "\u4E66\u7B7E\u3001\u8BBE\u7F6E\u548C\u672C\u5730\u58C1\u7EB8\uFF0C\u4E00\u4E2A JSON \u6587\u4EF6";
+            mediaUsage.textContent = !media ? "\u7528\u91CF\u672A\u77E5" : total ? formatBytes(total) : "\u65E0";
           }
         }
         async importData(file) {
-          const confirmed = await confirmAction({
-            title: "\u4ECE\u5907\u4EFD\u6062\u590D\uFF1F",
-            body: "\u5F53\u524D\u7684\u4E66\u7B7E\u3001\u6587\u4EF6\u5939\u3001\u8BBE\u7F6E\u548C\u672C\u5730\u58C1\u7EB8\u4F1A\u88AB\u5907\u4EFD\u4E2D\u7684\u5185\u5BB9\u66FF\u6362\uFF0C\u4E66\u7B7E\u4E0E\u8BBE\u7F6E\u7684\u53D8\u5316\u4E5F\u4F1A\u540C\u6B65\u5230\u767B\u5F55\u540C\u4E00 Chrome \u8D26\u53F7\u7684\u5176\u4ED6\u8BBE\u5907\u3002\u5EFA\u8BAE\u5148\u5BFC\u51FA\u4E00\u4EFD\u5F53\u524D\u6570\u636E\u3002",
-            confirmText: "\u6062\u590D"
-          });
-          if (!confirmed) return;
           try {
-            await backupService.importData(await backupService.read(file));
+            if (file.size > 64 * 1024 * 1024 && !await confirmAction({
+              title: "\u8BFB\u53D6\u5927\u578B\u5907\u4EFD\uFF1F",
+              body: `\u6587\u4EF6\u5927\u5C0F\u4E3A ${formatBytes(file.size)}\uFF0C\u89E3\u6790\u9700\u8981\u989D\u5916\u5185\u5B58\u3002`,
+              confirmText: "\u7EE7\u7EED"
+            })) return;
+            const { state, media, dropped } = await backupService.prepare(await backupService.read(file));
+            const confirmed = await confirmAction({
+              title: "\u4ECE\u5907\u4EFD\u6062\u590D\uFF1F",
+              body: `\u5F53\u524D ${appStore.state.bookmarks.length} \u4E2A\u4E66\u7B7E\u5C06\u66FF\u6362\u4E3A ${state.bookmarks.length} \u4E2A\u3002${dropped ? "\u5DF2\u8FC7\u6EE4 " + dropped + " \u6761\u65E0\u6548\u6216\u91CD\u590D\u8BB0\u5F55\u3002" : ""}\u6587\u4EF6\u5939\u3001\u8BBE\u7F6E\u548C\u6700\u8FD1\u641C\u7D22\u4E5F\u4F1A\u66FF\u6362\u5E76\u540C\u6B65\u3002${media ? "\u672C\u673A\u58C1\u7EB8\u4F1A\u88AB\u66FF\u6362\u3002" : "\u4FDD\u7559\u672C\u673A\u58C1\u7EB8\u3002"}\u5EFA\u8BAE\u5148\u5BFC\u51FA\u5F53\u524D\u6570\u636E\u3002`,
+              confirmText: "\u6062\u590D",
+              danger: true
+            });
+            if (!confirmed) return;
+            await appStore.replaceImportedData(state, media);
             notify("\u5DF2\u4ECE\u5907\u4EFD\u6062\u590D", "success");
           } catch (error) {
             notifyError(error);
@@ -4309,7 +4731,6 @@ fn fragmentMain(@builtin(position) position: vec4f) -> @location(0) vec4f {
           });
           if (!confirmed) return;
           try {
-            await mediaStore.clearAll();
             await appStore.reset();
             notify("\u5DF2\u6E05\u7A7A\u6240\u6709\u6570\u636E", "success");
           } catch (error) {
@@ -4498,14 +4919,17 @@ fn fragmentMain(@builtin(position) position: vec4f) -> @location(0) vec4f {
           document.querySelector("wallpaper-surface")?.togglePaused();
         };
         /** Updates in place so a keyboard user keeps focus on the pause button. */
-        update({ animated, paused }) {
+        update({ animated, paused, reason }) {
           if (!this.querySelector(".wallpaper-pause")) {
             this.innerHTML = '<button class="glass round-button wallpaper-pause" type="button" data-glass></button>';
           }
           const button = this.querySelector(".wallpaper-pause");
           this.hidden = !animated;
           button.setAttribute("aria-label", "\u6682\u505C\u52A8\u6001\u58C1\u7EB8");
-          button.title = paused ? "\u64AD\u653E\u52A8\u6001\u58C1\u7EB8" : "\u6682\u505C\u52A8\u6001\u58C1\u7EB8";
+          button.disabled = Boolean(reason);
+          button.title = reason || (paused ? "\u64AD\u653E\u52A8\u6001\u58C1\u7EB8" : "\u6682\u505C\u52A8\u6001\u58C1\u7EB8");
+          button.setAttribute("aria-description", reason);
+          if (button.getAttribute("aria-pressed") === String(paused)) return;
           button.setAttribute("aria-pressed", String(paused));
           button.innerHTML = paused ? ICONS.play : ICONS.pause;
         }
@@ -4541,6 +4965,7 @@ fn fragmentMain(@builtin(position) position: vec4f) -> @location(0) vec4f {
   var init_wallpaper_surface = __esm({
     "src/components/wallpaper-surface.ts"() {
       "use strict";
+      init_coordinator();
       init_media_store();
       init_store();
       init_wallpaper_service();
@@ -4563,7 +4988,10 @@ fn fragmentMain(@builtin(position) position: vec4f) -> @location(0) vec4f {
         framer = new WallpaperFramer(this, {
           save: (framing) => {
             if (sameFraming(framing, appStore.state.settings.wallpaper.framing)) return;
-            void appStore.updateSettings("wallpaper", { framing }).catch(notifyError);
+            void appStore.updateSettings("wallpaper", { framing }).catch((error) => {
+              this.restorePreview();
+              notifyError(error);
+            });
           },
           coverage: (share) => {
             this.coverage = share;
@@ -4582,6 +5010,7 @@ fn fragmentMain(@builtin(position) position: vec4f) -> @location(0) vec4f {
           window.addEventListener("resize", this.onResize);
           document.addEventListener("visibilitychange", this.syncPlayback);
           void navigator.getBattery?.().then((battery) => {
+            if (!this.isConnected) return;
             this.battery = battery;
             this.battery.addEventListener?.("chargingchange", this.syncPlayback);
             this.syncPlayback();
@@ -4593,16 +5022,24 @@ fn fragmentMain(@builtin(position) position: vec4f) -> @location(0) vec4f {
           window.removeEventListener("resize", this.onResize);
           document.removeEventListener("visibilitychange", this.syncPlayback);
           this.battery?.removeEventListener?.("chargingchange", this.syncPlayback);
+          ++this.renderToken;
+          this.appliedMediaKey = this.pendingMediaKey = this.failedMediaKey = "";
+          this.querySelectorAll("video").forEach((video) => this.disposeVideo(video));
           this.releaseObjectUrl();
         }
         get state() {
-          const { type } = appStore.state.settings.wallpaper;
-          return { animated: type === "gradient" || type === "video", paused: this.userPaused };
+          const { pauseOnBattery, pauseWhenHidden } = appStore.state.settings.wallpaper;
+          const reason = pauseOnBattery && this.battery && !this.battery.charging ? "\u4F7F\u7528\u7535\u6C60\u65F6\u5DF2\u6682\u505C" : pauseWhenHidden && document.hidden ? "\u6807\u7B7E\u9875\u4E0D\u53EF\u89C1\u65F6\u5DF2\u6682\u505C" : "";
+          return { animated: !this.appliedMediaKey.startsWith("local:"), paused: Boolean(reason) || this.userPaused, reason };
         }
         togglePaused() {
+          if (this.state.reason) return;
           this.userPaused = !this.userPaused;
           this.syncPlayback();
-          this.reportState();
+        }
+        restorePreview() {
+          this.endPreview();
+          this.render();
         }
         render() {
           const wallpaper = appStore.state.settings.wallpaper;
@@ -4616,9 +5053,14 @@ fn fragmentMain(@builtin(position) position: vec4f) -> @location(0) vec4f {
           }
           this.syncPlayback();
           const mediaKey = `${wallpaper.type}:${wallpaper.value}`;
-          if (mediaKey === this.appliedMediaKey || mediaKey === this.pendingMediaKey || mediaKey === this.failedMediaKey) return;
+          if (mediaKey === this.pendingMediaKey) return;
+          ++this.renderToken;
+          this.pendingMediaKey = "";
+          if (mediaKey === this.failedMediaKey) return;
+          this.failedMediaKey = "";
+          if (mediaKey === this.appliedMediaKey) return;
           this.pendingMediaKey = mediaKey;
-          void this.applyMedia(++this.renderToken, mediaKey);
+          void this.applyMedia(this.renderToken, mediaKey);
         }
         /**
          * Sizes the media layer to the picture's own proportions, just large enough
@@ -4677,14 +5119,19 @@ fn fragmentMain(@builtin(position) position: vec4f) -> @location(0) vec4f {
           this.framer.show(appStore.state.settings.wallpaper.framing);
         }
         syncPlayback = () => {
-          const { type, pauseOnBattery, pauseWhenHidden, sound } = appStore.state.settings.wallpaper;
-          const paused = this.userPaused || pauseWhenHidden && document.visibilityState === "hidden" || pauseOnBattery && this.battery !== null && !this.battery.charging;
+          const { paused } = this.state;
           this.classList.toggle("is-paused", paused);
-          const video = this.querySelector(".wallpaper-media video");
-          if (!video || type !== "video") return;
-          applySound(video, sound);
+          this.reportState();
+          const video = this.querySelector(".wallpaper-media video:not([data-loading])");
+          if (!video) return;
+          applySound(video, appStore.state.settings.wallpaper.sound);
           if (paused) video.pause();
-          else if (video.paused) void video.play().catch(() => void 0);
+          else if (video.paused) void video.play().catch((error) => {
+            if (!this.contains(video) || this.state.paused || error?.name === "AbortError") return;
+            this.userPaused = true;
+            this.syncPlayback();
+            this.reportError(error);
+          });
         };
         async applyMedia(token, mediaKey) {
           const wallpaper = appStore.state.settings.wallpaper;
@@ -4695,7 +5142,7 @@ fn fragmentMain(@builtin(position) position: vec4f) -> @location(0) vec4f {
           let tone = "dark";
           try {
             if (wallpaper.type === "video") {
-              const blob = await mediaStore.get("video");
+              const blob = await exclusive(() => mediaStore.get("video"));
               if (token !== this.renderToken) return;
               if (!blob) throw new Error("\u627E\u4E0D\u5230\u5DF2\u4FDD\u5B58\u7684\u89C6\u9891\u80CC\u666F");
               candidateUrl = URL.createObjectURL(blob);
@@ -4706,10 +5153,12 @@ fn fragmentMain(@builtin(position) position: vec4f) -> @location(0) vec4f {
               candidateVideo.muted = true;
               candidateVideo.defaultMuted = true;
               candidateVideo.playsInline = true;
+              candidateVideo.dataset.loading = "";
               candidateVideo.style.visibility = "hidden";
               host.appendChild(candidateVideo);
               await candidateVideo.play();
               if (token !== this.renderToken) return;
+              delete candidateVideo.dataset.loading;
               candidateVideo.style.removeProperty("visibility");
               const video = candidateVideo;
               const pixels = samplePixels(video);
@@ -4719,7 +5168,7 @@ fn fragmentMain(@builtin(position) position: vec4f) -> @location(0) vec4f {
               candidateUrl = "";
               candidateVideo = null;
             } else if (wallpaper.type === "local") {
-              const blob = await mediaStore.get("image");
+              const blob = await exclusive(() => mediaStore.get("image"));
               if (token !== this.renderToken) return;
               if (!blob) throw new Error("\u627E\u4E0D\u5230\u5DF2\u4FDD\u5B58\u7684\u56FE\u7247\u80CC\u666F");
               candidateUrl = URL.createObjectURL(blob);
@@ -4740,19 +5189,28 @@ fn fragmentMain(@builtin(position) position: vec4f) -> @location(0) vec4f {
             }
             this.appliedMediaKey = mediaKey;
             this.failedMediaKey = "";
+            this.userPaused = false;
             this.syncPlayback();
-            this.reportState();
             this.pictureTone = tone;
             this.reportTone();
           } catch (error) {
             if (token === this.renderToken) {
+              if (!this.appliedMediaKey) {
+                this.commitMedia(host, null, "", "");
+                host.innerHTML = SCENE;
+                this.appliedMediaKey = "gradient:";
+                this.pictureTone = "dark";
+                this.setPicture(SCENE_SIZE, SCENE_BACKDROP);
+                this.reportTone();
+              }
+              this.syncPlayback();
               this.failedMediaKey = mediaKey;
               this.reportError(error);
             }
           } finally {
             if (candidateVideo) this.disposeVideo(candidateVideo);
             if (candidateUrl) URL.revokeObjectURL(candidateUrl);
-            if (this.pendingMediaKey === mediaKey) this.pendingMediaKey = "";
+            if (this.renderToken === token) this.pendingMediaKey = "";
           }
         }
         commitMedia(host, video, objectUrl, background) {
@@ -4920,6 +5378,8 @@ fn fragmentMain(@builtin(position) position: vec4f) -> @location(0) vec4f {
             this.render();
             this.listeners = new AbortController();
             const { signal } = this.listeners;
+            if (appStore.warning) notify(appStore.warning, "error", 1e4);
+            appStore.addEventListener("warning", () => notify(appStore.warning, "error", 1e4), { signal });
             appStore.addEventListener("change", this.onStoreChange, { signal });
             window.addEventListener("keydown", this.onKeyDown, { signal });
             window.addEventListener("dragover", this.onFileDragOver, { signal });
@@ -4938,6 +5398,8 @@ fn fragmentMain(@builtin(position) position: vec4f) -> @location(0) vec4f {
           window.clearTimeout(this.idleTimer);
         }
         render() {
+          this.addEventListener("wallpaper-error", this.onWallpaperError);
+          this.addEventListener("wallpaper-tone", this.onWallpaperTone);
           this.innerHTML = `
             <wallpaper-surface></wallpaper-surface>
             <div class="home">
@@ -4950,6 +5412,7 @@ fn fragmentMain(@builtin(position) position: vec4f) -> @location(0) vec4f {
                     <dashboard-header></dashboard-header>
                     <search-box></search-box>
                 </main>
+                <backup-toast></backup-toast>
                 <footer class="home-footer">
                     <bookmark-index></bookmark-index>
                     <wallpaper-badge></wallpaper-badge>
@@ -4957,13 +5420,10 @@ fn fragmentMain(@builtin(position) position: vec4f) -> @location(0) vec4f {
             </div>
             <settings-panel></settings-panel>
             <bookmark-dialog></bookmark-dialog>
-            <backup-toast></backup-toast>
             <glass-system></glass-system>
         `;
           this.querySelector(".settings-trigger")?.addEventListener("click", () => this.settings?.open());
           this.querySelector(".shuffle-wallpaper")?.addEventListener("click", (event) => void this.shuffleWallpaper(event.currentTarget));
-          this.addEventListener("wallpaper-error", this.onWallpaperError);
-          this.addEventListener("wallpaper-tone", this.onWallpaperTone);
         }
         get search() {
           return this.querySelector("search-box");
@@ -5035,7 +5495,7 @@ fn fragmentMain(@builtin(position) position: vec4f) -> @location(0) vec4f {
           this.updateClasses();
         };
         onWallpaperError = (event) => {
-          notify(`\u80CC\u666F\u52A0\u8F7D\u5931\u8D25\uFF1A${event.detail?.message || "\u672A\u77E5\u9519\u8BEF"}\u3002\u5DF2\u4FDD\u7559\u539F\u80CC\u666F\u3002`, "error", 8e3);
+          notify(`\u80CC\u666F\u52A0\u8F7D\u5931\u8D25\uFF1A${event.detail?.message || "\u672A\u77E5\u9519\u8BEF"}\u3002`, "error", 8e3);
         };
         onKeyDown = (event) => {
           const commandK = event.key.toLowerCase() === "k" && (event.metaKey || event.ctrlKey) && !event.altKey && !event.shiftKey;

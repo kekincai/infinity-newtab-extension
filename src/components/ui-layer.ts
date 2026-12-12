@@ -58,15 +58,12 @@ function openModal(options: ModalOptions): Promise<string | null> {
                 ${options.body ? `<p class="modal-body">${escapeHtml(options.body)}</p>` : ''}
                 ${options.input ? `<label class="field"><span>${escapeHtml(options.input.label)}</span><input name="value" type="text" autocomplete="off" autofocus maxlength="${options.input.maxLength ?? 80}" placeholder="${escapeHtml(options.input.placeholder ?? '')}" value="${escapeHtml(options.input.value ?? '')}"></label>` : ''}
                 <footer class="modal-actions">
-                    <button class="pill-button" type="submit" value="cancel" formnovalidate ${cancelFocus}>${escapeHtml(options.cancelText ?? '取消')}</button>
+                    <button class="pill-button" type="button" value="cancel" ${cancelFocus}>${escapeHtml(options.cancelText ?? '取消')}</button>
                     <button class="pill-button ${options.danger ? 'danger' : 'primary'}" type="submit" value="confirm" ${submitFocus}>${escapeHtml(options.confirmText ?? '确定')}</button>
                 </footer>
             </form>`;
         const input = dialog.querySelector<HTMLInputElement>('input[name="value"]');
-        // Enter in the field submits with no button, which counts as confirming.
-        dialog.querySelector('form')!.addEventListener('submit', (event) => {
-            if (!event.submitter) dialog.returnValue = 'confirm';
-        });
+        dialog.querySelector('[value="cancel"]')!.addEventListener('click', () => dialog.close('cancel'));
         dialog.addEventListener('close', () => {
             // Escape and outside clicks set no return value: that is a cancel.
             const confirmed = dialog.returnValue === 'confirm';
@@ -189,6 +186,7 @@ export function openMenu(items: MenuItem[], at: MenuAnchor, label: string): void
     }, { signal: listening.signal });
 
     const buttons = [...menu.querySelectorAll<HTMLButtonElement>('button')];
+    buttons.forEach((button, index) => { button.tabIndex = index ? -1 : 0; });
     menu.addEventListener('click', (event) => {
         const button = (event.target as HTMLElement).closest<HTMLButtonElement>('button[data-index]');
         const item = button ? items[Number(button.dataset.index)] : null;
@@ -197,6 +195,10 @@ export function openMenu(items: MenuItem[], at: MenuAnchor, label: string): void
         item.action();
     });
     menu.addEventListener('keydown', (event) => {
+        if (event.key === 'Tab') {
+            close();
+            return;
+        }
         const index = buttons.indexOf(document.activeElement as HTMLButtonElement);
         const step = { ArrowDown: 1, ArrowUp: -1 }[event.key];
         const jump = { Home: 0, End: buttons.length - 1 }[event.key];
