@@ -1,6 +1,7 @@
 import {
     DEFAULT_SETTINGS,
     MAX_INLINE_ICON_LENGTH,
+    MAX_URL_LENGTH,
     finiteNumber,
     isRecord,
     normalizeFolders,
@@ -19,7 +20,7 @@ import { localSet, onStorageChanged, storageClear, storageGet, storageRemove, st
 import { mediaStore, type MediaSnapshot } from './media-store';
 import { changeMedia, exclusive } from './coordinator';
 import type { AppSettings, AppState, Bookmark, SettingsSection, WallpaperSettings } from './types';
-import { ROOT_FOLDER, cleanText, compareBookmarks, normalizeUrl, sanitizeRemoteUrl } from './utils';
+import { ROOT_FOLDER, cleanText, compareBookmarks, isManagedFavicon, normalizeUrl, sanitizeRemoteUrl } from './utils';
 
 export type StoreChangeKey = keyof AppState | `settings.${SettingsSection}`;
 const ALL_CHANGES: StoreChangeKey[] = [
@@ -504,9 +505,9 @@ function normalizeBookmarkInput(
 ): Bookmark {
     const url = normalizeUrl(input.url);
     if (!url) throw new Error('请输入有效的网址');
-    if (url.length > 2048) throw new Error('网址过长，无法同步保存');
+    if (url.length > MAX_URL_LENGTH) throw new Error('网址过长，无法同步保存');
     const rawIcon = typeof input.icon === 'string' ? input.icon.trim() : '';
-    const icon = sanitizeRemoteUrl(rawIcon, true);
+    const icon = isManagedFavicon(rawIcon) ? '' : sanitizeRemoteUrl(rawIcon, true);
     if (rawIcon && !icon) throw new Error('图标网址必须以 https:// 或 data:image/ 开头');
     if (icon.startsWith('data:') && icon.length > MAX_INLINE_ICON_LENGTH) {
         throw new Error('内嵌图标过大，请改用图标网址');

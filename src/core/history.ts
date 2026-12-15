@@ -164,7 +164,7 @@ export function clearHistoryCache(): void {
     recentSites = null;
 }
 
-export function invalidateHistory(): void {
+function invalidateHistory(): void {
     recentSites = null;
     historyChanges.dispatchEvent(new Event('clear'));
 }

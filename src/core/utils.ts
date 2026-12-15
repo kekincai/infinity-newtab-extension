@@ -27,13 +27,21 @@ export function normalizeUrl(value: unknown): string {
     return url && BOOKMARK_PROTOCOLS.has(url.protocol) && url.hostname ? url.href : '';
 }
 
+/**
+ * The address typed into the search field, or '' for a search. A bare name
+ * needs a known top-level domain, so `Vue.js` or `package.json` stay
+ * searches; with a scheme, port, path or query any domain counts.
+ */
 export function addressFromInput(text: string): string {
     if (/\s/.test(text)) return '';
     const url = URL.parse(normalizeUrl(text));
     if (!url) return '';
     if (/^[a-z][a-z\d+.-]*:\/\//i.test(text)) return url.href;
     if (url.username || url.password) return '';
-    return LOCAL_HOST.test(url.hostname) || /\.(?:[a-z]{2,}|xn--[\w-]+)\.?$/i.test(url.hostname) ? url.href : '';
+    if (LOCAL_HOST.test(url.hostname)) return url.href;
+    const tld = url.hostname.replace(/\.$/, '').split('.').slice(1).pop()?.toLowerCase() ?? '';
+    if (isKnownTld(tld)) return url.href;
+    return /^[a-z]{2,}$/.test(tld) && /[:/?#]/.test(text) ? url.href : '';
 }
 
 export function sanitizeRemoteUrl(value: unknown, allowImageData = false): string {
@@ -139,22 +147,29 @@ const COMMON_TLDS = new Set([
     'cn', 'hk', 'tw', 'jp', 'kr', 'uk', 'de', 'fr', 'au', 'ca', 'in', 'sg', 'br', 'nz', 'ru', 'nl', 'eu', 'us',
     'ch', 'se', 'no', 'es', 'it', 'pl', 'be', 'at', 'info', 'biz', 'xyz', 'top', 'site', 'online', 'tech',
     'page', 'run', 'moe', 'ac', 'so', 'sh', 'to', 'fm', 'ly', 'im', 'is', 'la', 'pro', 'cloud', 'space',
+    'blog', 'shop', 'store', 'art', 'wiki', 'club', 'vip', 'fun', 'icu', 'live', 'life', 'news', 'design',
+    'studio', 'link', 'one', 'mx', 'ar', 'cl', 'vn', 'th', 'ph', 'tr', 'ua', 'cz', 'dk', 'fi', 'pt', 'ie',
+    'gr', 'hu', 'ro', 'za', 'il', 'kz',
     'local', 'localhost', 'test', 'example', 'internal'
 ]);
+
+function isKnownTld(tld: string): boolean {
+    return COMMON_TLDS.has(tld) || tld.startsWith('xn--');
+}
 
 /** True for names that are only an address, such as “www.google.com” or “https://v2ex.com/”. */
 export function isAddressLike(value: string): boolean {
     const text = value.trim();
     if (!text || /\s/.test(text)) return false;
     if (/^https?:\/\//i.test(text)) return Boolean(URL.parse(text));
-    if (/^www\./i.test(text)) return /^www\.[\w-]+(\.[\w-]+)+(:\d+)?(\/\S*)?$/i.test(text);
     const parsed = URL.parse(`https://${text}`);
     if (!parsed || parsed.username || parsed.password) return false;
     const host = parsed.hostname;
+    // `www.` says address on its own, whatever the domain or letter case.
+    if (/^www\./i.test(text)) return host.indexOf('.', 4) > 4;
     if (LOCAL_HOST.test(host)) return true;
     if (!host.includes('.')) return false;
-    const tld = host.slice(host.lastIndexOf('.') + 1).toLowerCase();
-    if (!COMMON_TLDS.has(tld) && !tld.startsWith('xn--')) return false;
+    if (!isKnownTld(host.slice(host.lastIndexOf('.') + 1).toLowerCase())) return false;
     // A bare mixed-case `Name.TLD` without port or path (e.g. `Socket.IO`) is a brand title, not a URL.
     if (!parsed.port && !text.includes('/') && text !== text.toLowerCase()) return false;
     return true;
@@ -166,14 +181,12 @@ export function truncate(value: unknown, maxLength: number): string {
 }
 
 /**
- * Icon addresses that point at a favicon service (Google's, or Chrome's own)
- * are served from Chrome's local favicon cache instead, so showing a bookmark
- * never sends its address to a third party.
+ * Old versions stored Google's favicon service as a bookmark's icon. Such an
+ * address is dropped when bookmarks are read or saved: Chrome's local favicon
+ * cache serves the same picture without sending the address to a third party.
  */
 export function isManagedFavicon(value: unknown): boolean {
-    const icon = String(value ?? '');
-    return /^https:\/\/www\.google\.com\/s2\/favicons/i.test(icon)
-        || /^chrome-extension:\/\/[^/]+\/_favicon\//i.test(icon);
+    return /^https:\/\/www\.google\.com\/s2\/favicons/i.test(String(value ?? ''));
 }
 
 export function faviconUrl(pageUrl: string, size = 128): string {
@@ -192,25 +205,16 @@ export function faviconSrcSet(pageUrl: string): string {
 }
 
 export function bookmarkIcon(bookmark: Bookmark): string {
-    return !bookmark.icon || isManagedFavicon(bookmark.icon)
-        ? faviconUrl(bookmark.url)
-        : bookmark.icon;
+    return bookmark.icon || faviconUrl(bookmark.url);
 }
 
 export function bookmarkIconSrcSet(bookmark: Bookmark): string {
-    return !bookmark.icon || isManagedFavicon(bookmark.icon)
-        ? faviconSrcSet(bookmark.url)
-        : '';
+    return bookmark.icon ? '' : faviconSrcSet(bookmark.url);
 }
 
-export function bookmarkIconCanUpgrade(bookmark: Bookmark): boolean {
-    return Boolean(bookmark.icon && !isManagedFavicon(bookmark.icon));
-}
-
+/** A custom icon that fails (or is too small) falls back to Chrome's favicon; Chrome's own falls back to a letter tile. */
 export function bookmarkIconFallback(bookmark: Bookmark): string {
-    return bookmark.icon && !isManagedFavicon(bookmark.icon)
-        ? faviconUrl(bookmark.url)
-        : DEFAULT_ICON;
+    return bookmark.icon ? faviconUrl(bookmark.url) : '';
 }
 
 export function compareBookmarks(left: Bookmark, right: Bookmark): number {

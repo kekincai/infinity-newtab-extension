@@ -39,7 +39,6 @@ type ModalOptions = {
 
 let modalCount = 0;
 let menuCount = 0;
-let watchingDialogs = false;
 
 /** Resolves with the input value (or '' without input) on confirm, null on cancel. */
 function openModal(options: ModalOptions): Promise<string | null> {
@@ -103,21 +102,18 @@ export function notify(message: string, kind: ToastKind = 'info', timeout = kind
         region.setAttribute('role', 'region');
         region.setAttribute('aria-label', '通知');
         document.body.append(region);
-    }
-    if (!watchingDialogs) {
-        watchingDialogs = true;
-        // A persistent dialog (such as settings) can close and reopen later above the toast region.
-        document.addEventListener('close', () => {
-            const toastRegion = document.querySelector<HTMLElement>('.toast-region');
-            if (toastRegion) toastRegion.dataset.raised = '';
+        // The top layer stacks in opening order: a dialog opened while toasts show would cover them.
+        document.addEventListener('toggle', (event) => {
+            if (event.target instanceof HTMLDialogElement && (event as ToggleEvent).newState === 'open') raise(region!);
         }, { capture: true });
     }
     const toast = document.createElement('div');
     toast.className = `toast glass-panel app-notice is-${kind}`;
     toast.textContent = message;
     region.append(toast);
-    raise(region);
-    document.ariaNotify(message, { priority: kind === 'error' ? 'high' : 'normal' });
+    if (!region.matches(':popover-open')) region.showPopover();
+    // Previews outside Chrome may lack it; the toast still shows.
+    document.ariaNotify?.(message, { priority: kind === 'error' ? 'high' : 'normal' });
     window.setTimeout(() => {
         toast.classList.add('is-leaving');
         // Reduced motion (or a tab in the background) may skip the transition; the toast still goes.
@@ -130,19 +126,11 @@ export function notify(message: string, kind: ToastKind = 'info', timeout = kind
     }, timeout);
 }
 
-/** Shown again only when a dialog has opened above it since, so the toasts already there do not flash. */
+/** Moves showing toasts back to the top of the top layer. */
 function raise(region: HTMLElement): void {
-    const dialogs = [...document.querySelectorAll('dialog:modal')];
-    if (!region.matches(':popover-open')) {
-        region.showPopover();
-        region.dataset.raised = dialogs.length ? 'true' : '';
-        return;
-    }
-    if (dialogs.some((dialog) => region.compareDocumentPosition(dialog) & Node.DOCUMENT_POSITION_FOLLOWING || !region.dataset.raised)) {
-        region.hidePopover();
-        region.showPopover();
-    }
-    region.dataset.raised = dialogs.length ? 'true' : '';
+    if (!region.matches(':popover-open')) return;
+    region.hidePopover();
+    region.showPopover();
 }
 
 export function notifyError(error: unknown, fallback = '操作失败'): void {
@@ -256,21 +244,4 @@ function place(menu: HTMLElement, at: MenuAnchor): void {
     menu.style.left = `${Math.max(8, Math.min(point.x, innerWidth - width - 8))}px`;
     menu.style.top = `${flipsUp ? Math.max(8, point.y - height - (anchor ? anchor.height + 12 : 0)) : Math.max(8, point.y)}px`;
     menu.style.transformOrigin = `${flipsLeft ? 'right' : 'left'} ${flipsUp ? 'bottom' : 'top'}`;
-}
-
-/**
- * Runs once an element's open animation or transition has settled, so focus
- * (and the glass lens that follows it) never measures a half-scaled layout.
- */
-export function afterMotion(element: Element, run: () => void): void {
-    requestAnimationFrame(() => {
-        // A busy spinner loops forever; only motion that ends is worth waiting for.
-        const running = element.getAnimations({ subtree: true })
-            .filter((animation) => animation.effect?.getComputedTiming().endTime !== Infinity);
-        if (!running.length) {
-            run();
-            return;
-        }
-        void Promise.all(running.map((animation) => animation.finished.catch(() => undefined))).then(run);
-    });
 }

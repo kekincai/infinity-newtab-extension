@@ -1,8 +1,8 @@
 import { clearHistoryCache, historyChanges, loadRecentSites, siteKey } from '../core/history';
 import { appStore } from '../core/store';
 import type { Bookmark, RecentSite, SearchEngineKey } from '../core/types';
-import { addressFromInput, escapeHtml } from '../core/utils';
-import { ROOT_FOLDER, bookmarkName, folderLabel, openInNewTab } from './bookmark-actions';
+import { ROOT_FOLDER, addressFromInput, escapeHtml } from '../core/utils';
+import { bookmarkName, folderLabel, isExtensionUrl, openInNewTab, openInThisTab } from './bookmark-actions';
 import { StoreElement } from './base';
 import { ICONS } from './icons';
 import { notifyError } from './ui-layer';
@@ -204,8 +204,9 @@ export class SearchBox extends StoreElement {
         } else if (event.key === 'ArrowRight' && this.ghostRest() && input.selectionStart === input.value.length) {
             event.preventDefault();
             input.value += this.ghostRest();
-            this.selected = 0;
-            this.renderResults();
+            // The completed host may add a plain address row above it; the hit that was completed stays chosen,
+            // with its port, path and scheme.
+            this.renderResults(true);
         } else if (event.key === 'Delete' && event.shiftKey && this.rows[this.selected]?.kind === 'recent') {
             // Shift+Delete forgets the highlighted recent search, as in Chrome's own address bar.
             event.preventDefault();
@@ -336,13 +337,15 @@ export class SearchBox extends StoreElement {
             void this.search(row.query, background);
             return;
         }
-        void this.go(row.url, background, appStore.state.settings.layout.openInNewTab || new URL(row.url).protocol === 'chrome-extension:');
+        // The setting is about bookmarks and sites; a typed address opens here, like a search.
+        void this.go(row.url, background, row.kind !== 'url' && appStore.state.settings.layout.openInNewTab);
     }
 
     /** ⌘/Ctrl+Enter or ⌘/Ctrl-click opens the result in a background tab and keeps this page. */
     private async go(url: string, background: boolean, newTab = false): Promise<void> {
         if (!background && !newTab) {
-            window.location.href = url;
+            if (isExtensionUrl(url)) void openInThisTab(url);
+            else window.location.href = url;
             return;
         }
         const input = this.input.value;

@@ -1,7 +1,7 @@
 import { appStore } from '../core/store';
 import type { Bookmark } from '../core/types';
-import { DEFAULT_ICON, escapeHtml, isManagedFavicon, faviconUrl, normalizeUrl, sanitizeRemoteUrl } from '../core/utils';
-import { type BookmarkDialogDetail as DialogDetail, ROOT_FOLDER, folderLabel } from './bookmark-actions';
+import { DEFAULT_ICON, ROOT_FOLDER, escapeHtml, isManagedFavicon, faviconUrl, normalizeUrl, sanitizeRemoteUrl } from '../core/utils';
+import { type BookmarkDialogDetail as DialogDetail, folderLabel } from './bookmark-actions';
 import { removeAfterExit } from './ui-layer';
 
 export class BookmarkDialog extends HTMLElement {
@@ -140,7 +140,7 @@ export class BookmarkDialog extends HTMLElement {
                 else await appStore.addBookmark(input);
                 this.close();
             } catch (saveError) {
-                // Shown inside the dialog: a toast outside an open modal would be inert, and easy to miss.
+                // Shown inside the dialog, next to the fields it is about, where a toast would be easy to miss.
                 error.textContent = saveError instanceof Error && saveError.message ? saveError.message : '保存失败';
                 error.hidden = false;
             } finally {

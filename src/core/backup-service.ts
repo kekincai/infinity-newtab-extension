@@ -71,7 +71,9 @@ class BackupService {
                 parts.push('null');
                 continue;
             }
-            parts.push(JSON.stringify('data:' + (blob.type || 'application/octet-stream') + ';base64,').slice(0, -1));
+            // Only the type itself: a parameter could hold a comma and break the data URL apart.
+            const type = blob.type.split(';')[0].trim() || 'application/octet-stream';
+            parts.push(JSON.stringify('data:' + type + ';base64,').slice(0, -1));
             for (let i = 0; i < blob.size; i += PART) {
                 const url = await blobToDataUrl(blob.slice(i, i + PART));
                 parts.push(new Blob([url.slice(url.indexOf(',') + 1)]));
