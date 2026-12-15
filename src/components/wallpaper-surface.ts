@@ -12,6 +12,8 @@ export type WallpaperState = { animated: boolean; paused: boolean; reason: strin
 type BatteryManager = EventTarget & { charging: boolean };
 type Size = { width: number; height: number };
 
+/** Matches the stylesheet, which stops the scene's animations for reduced motion. */
+const REDUCED_MOTION = matchMedia('(prefers-reduced-motion: reduce)');
 /** Twilight Bay is drawn on a 1440 × 900 canvas. */
 const SCENE_SIZE: Size = { width: 1440, height: 900 };
 /** Extra margin past the window on every side, on top of the blur radius, so a blurred edge never shows. */
@@ -55,6 +57,7 @@ export class WallpaperSurface extends StoreElement {
         this.framer.connect();
         window.addEventListener('resize', this.onResize);
         document.addEventListener('visibilitychange', this.syncPlayback);
+        REDUCED_MOTION.addEventListener('change', this.syncPlayback);
         void navigator.getBattery?.().then((battery) => {
             if (!this.isConnected) return;
             this.battery = battery as unknown as BatteryManager;
@@ -68,7 +71,9 @@ export class WallpaperSurface extends StoreElement {
         this.framer.disconnect();
         window.removeEventListener('resize', this.onResize);
         document.removeEventListener('visibilitychange', this.syncPlayback);
+        REDUCED_MOTION.removeEventListener('change', this.syncPlayback);
         this.battery?.removeEventListener?.('chargingchange', this.syncPlayback);
+        this.battery = null;
         ++this.renderToken;
         this.appliedMediaKey = this.pendingMediaKey = this.failedMediaKey = '';
         clearUnmuteWait();
@@ -80,7 +85,9 @@ export class WallpaperSurface extends StoreElement {
         const { type, pauseOnBattery, pauseWhenHidden } = appStore.state.settings.wallpaper;
         const reason = pauseOnBattery && this.battery && !this.battery.charging ? '使用电池时已暂停'
             : pauseWhenHidden && document.hidden ? '标签页不可见时已暂停' : '';
-        const animated = this.appliedMediaKey ? !this.appliedMediaKey.startsWith('local:') : type !== 'local';
+        const shown = this.appliedMediaKey ? this.appliedMediaKey.slice(0, this.appliedMediaKey.indexOf(':')) : type;
+        // With reduced motion the scene is drawn still (see styles.css), so there is nothing to pause.
+        const animated = shown === 'video' || (shown === 'gradient' && !REDUCED_MOTION.matches);
         return { animated, paused: Boolean(reason) || this.userPaused, reason };
     }
 

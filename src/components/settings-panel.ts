@@ -5,7 +5,7 @@ import { storageBytesInUse } from '../core/storage';
 import { appStore } from '../core/store';
 import type { AppSettings } from '../core/types';
 import { escapeHtml } from '../core/utils';
-import { mediaKindOf, resetWallpaper, useLocalWallpaper, useOnlineWallpaper, wallpaperLabel } from '../core/wallpaper-service';
+import { mediaKindOf, recoverWallpaper, resetWallpaper, useLocalWallpaper, useOnlineWallpaper, wallpaperLabel } from '../core/wallpaper-service';
 import { StoreElement } from './base';
 import { isDefault } from './wallpaper-framing';
 import type { WallpaperSurface } from './wallpaper-surface';
@@ -13,7 +13,7 @@ import { formatDate } from './dashboard-header';
 import { isHdrDisplay, onHdrDisplayChange } from './hdr-glass';
 import { ICONS, SETTINGS_GLYPHS } from './icons';
 import { ENGINES, SHORTCUT_LABEL } from './search-box';
-import { afterMotion, confirmAction, notify, notifyError } from './ui-layer';
+import { confirmAction, notify, notifyError } from './ui-layer';
 
 type Pane = 'appearance' | 'widgets' | 'wallpaper' | 'data';
 type Option = [value: string, label: string];
@@ -29,7 +29,7 @@ const PANES: Array<[Pane, string]> = [
 
 /** A macOS-style settings window. Every pane is built once and only synced afterwards. */
 export class SettingsPanel extends StoreElement {
-    protected readonly observedChanges = ['settings.appearance', 'settings.wallpaper', 'settings.layout', 'bookmarks', 'folders'] as const;
+    protected readonly observedChanges = ['settings.appearance', 'settings.wallpaper', 'settings.layout', 'bookmarks', 'folders', 'recentSearches'] as const;
     private readonly narrow = matchMedia('(max-width: 760px)');
     private readonly orient = () => this.querySelector('.settings-nav')?.setAttribute('aria-orientation', this.narrow.matches ? 'horizontal' : 'vertical');
     private openState = false;
@@ -38,6 +38,8 @@ export class SettingsPanel extends StoreElement {
     private previewToken = 0;
     private dataToken = 0;
     private mediaUsageKey = '';
+    /** Bytes of the wallpaper files on this device, null until read (or when they cannot be). */
+    private mediaTotal: number | null = null;
     private stopWatchingDisplay: (() => void) | null = null;
 
     private readonly onHdrState = () => this.syncHdrDescription();
@@ -59,11 +61,9 @@ export class SettingsPanel extends StoreElement {
         this.syncDateExamples();
         this.syncControls(appStore.state.settings);
         dialog.showModal();
+        // Straight to the current pane's tab, before anything can be clicked or typed.
+        this.querySelector<HTMLButtonElement>('.settings-nav-item[aria-selected="true"]')?.focus();
         this.refreshVisible();
-        // Focus waits for the window to finish scaling in, so the glass lens never measures it half-grown.
-        afterMotion(dialog, () => {
-            if (this.openState) this.querySelector<HTMLButtonElement>('.settings-nav-item[aria-selected="true"]')?.focus();
-        });
     }
 
     close(): void {
@@ -340,10 +340,7 @@ export class SettingsPanel extends StoreElement {
         });
         this.querySelectorAll<HTMLButtonElement>('[data-recover]').forEach(button => {
             button.addEventListener('click', () => void this.withBusy(button, async () => {
-                const kind = button.dataset.recover === 'video' ? 'video' : 'image';
-                const blob = await exclusive(() => mediaStore.get(kind));
-                if (!blob) throw new Error('找不到本机壁纸文件');
-                await useLocalWallpaper(new File([blob], kind === 'video' ? 'recovered.webm' : 'recovered.png', { type: blob.type }));
+                await recoverWallpaper(button.dataset.recover === 'video' ? 'video' : 'image');
             }));
         });
         this.querySelector<HTMLInputElement>('.import-data input')?.addEventListener('change', (event) => {
@@ -682,7 +679,9 @@ export class SettingsPanel extends StoreElement {
         if (summary) summary.textContent = `${bookmarks.length} 个书签 · ${folders.length - 1} 个文件夹`;
         const { type, value } = appStore.state.settings.wallpaper;
         const mediaKey = type + ':' + value;
-        const needMedia = this.mediaUsageKey !== mediaKey && Boolean(this.querySelector('.media-usage')?.getClientRects().length);
+        const shown = (selector: string) => Boolean(this.querySelector(selector)?.getClientRects().length);
+        // The media size feeds both the usage row and the backup estimate; either one showing (a search may hide the other) reads it.
+        const needMedia = this.mediaUsageKey !== mediaKey && (shown('.media-usage') || shown('.export-data'));
         const [bytes, media] = await Promise.all([
             storageBytesInUse(),
             needMedia ? exclusive(() => mediaStore.snapshot()).catch(() => null) : null
@@ -690,20 +689,21 @@ export class SettingsPanel extends StoreElement {
         if (token !== this.dataToken) return;
         const usage = this.querySelector('.sync-usage');
         if (usage) usage.textContent = bytes === null ? '用量未知' : `已用 ${formatBytes(bytes)} / 100 KB`;
-        if (!needMedia) return;
-        if (media) this.mediaUsageKey = mediaKey;
-        const mediaUsage = this.querySelector('.media-usage');
-        if (mediaUsage) {
+        if (needMedia) {
             const total = (media?.image?.size ?? 0) + (media?.video?.size ?? 0);
+            if (media) this.mediaUsageKey = mediaKey;
+            this.mediaTotal = media ? total : null;
             this.querySelectorAll<HTMLButtonElement>('[data-recover]').forEach(button => {
                 button.hidden = appStore.state.settings.wallpaper.type !== 'gradient' || !media?.[button.dataset.recover as 'image' | 'video'];
             });
-            const estimate = this.querySelector('.export-data')?.closest('.setting-row')?.querySelector('.row-sub');
-            if (estimate) estimate.textContent = total
-                ? `含壁纸约 ${formatBytes(Math.ceil(total / 3) * 4 + (bytes ?? 0))}，大文件建议仅导出数据`
-                : '书签、设置和本地壁纸，一个 JSON 文件';
-            mediaUsage.textContent = !media ? '用量未知' : total ? formatBytes(total) : '无';
+            const mediaUsage = this.querySelector('.media-usage');
+            if (mediaUsage) mediaUsage.textContent = !media ? '用量未知' : total ? formatBytes(total) : '无';
         }
+        // Bookmarks change the estimate as well as the wallpaper does, so it is redrawn every time.
+        const estimate = this.querySelector('.export-data')?.closest('.setting-row')?.querySelector('.row-sub');
+        if (estimate) estimate.textContent = this.mediaTotal
+            ? `含壁纸约 ${formatBytes(Math.ceil(this.mediaTotal / 3) * 4 + (bytes ?? 0))}，大文件建议仅导出数据`
+            : '书签、设置和本地壁纸，一个 JSON 文件';
     }
 
     private async importData(file: File): Promise<void> {

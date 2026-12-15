@@ -1,5 +1,6 @@
 import { DEFAULT_SETTINGS } from './backup';
-import { type MediaKind } from './media-store';
+import { exclusive } from './coordinator';
+import { type MediaKind, type MediaSnapshot, mediaStore } from './media-store';
 import { appStore } from './store';
 import type { ResolvedTheme, WallpaperSettings } from './types';
 
@@ -63,8 +64,10 @@ const HEIC = /^image\/hei[cf]/i;
 const HEIC_EXTENSIONS = /\.hei[cf]$/i;
 
 export function mediaKindOf(file: File): MediaKind | null {
-    if (file.type.startsWith('video/') || (!file.type && VIDEO_EXTENSIONS.test(file.name))) return 'video';
-    if (file.type.startsWith('image/') || (!file.type && (IMAGE_EXTENSIONS.test(file.name) || HEIC_EXTENSIONS.test(file.name)))) return 'image';
+    // A generic binary type says no more than no type at all.
+    const untyped = !file.type || file.type === 'application/octet-stream';
+    if (file.type.startsWith('video/') || (untyped && VIDEO_EXTENSIONS.test(file.name))) return 'video';
+    if (file.type.startsWith('image/') || (untyped && (IMAGE_EXTENSIONS.test(file.name) || HEIC_EXTENSIONS.test(file.name)))) return 'image';
     return null;
 }
 
@@ -82,6 +85,18 @@ export async function useLocalWallpaper(file: File): Promise<void> {
     await storeWallpaper(file, kind, 'local');
 }
 
+/**
+ * Shows a picture or video still kept on this device again. The other one
+ * stays kept, so it can be brought back later too.
+ */
+export async function recoverWallpaper(kind: MediaKind): Promise<void> {
+    const media = await exclusive(() => mediaStore.snapshot());
+    const blob = media[kind];
+    if (!blob) throw new Error('找不到本机壁纸文件');
+    await validateLocalMedia(blob, kind);
+    await storeWallpaper(blob, kind, 'local', media);
+}
+
 export async function resetWallpaper(): Promise<void> {
     const { type, value, blur, overlay, framing } = DEFAULT_SETTINGS.wallpaper;
     await appStore.replaceWallpaper({ type, value, blur, overlay, framing }, { image: null, video: null });
@@ -94,13 +109,14 @@ export function wallpaperLabel(wallpaper: WallpaperSettings): string {
 }
 
 let lastVersion = 0;
-async function storeWallpaper(blob: Blob, kind: MediaKind, source: 'local' | 'online'): Promise<void> {
+/** A new wallpaper replaces both kept files unless `kept` names the other one to keep. */
+async function storeWallpaper(blob: Blob, kind: MediaKind, source: 'local' | 'online', kept: MediaSnapshot = { image: null, video: null }): Promise<void> {
     lastVersion = Math.max(Date.now(), lastVersion + 1);
     await appStore.replaceWallpaper({
         type: kind === 'video' ? 'video' : 'local',
         value: `${source}-${lastVersion}`,
         framing: DEFAULT_SETTINGS.wallpaper.framing
-    }, { image: kind === 'image' ? blob : null, video: kind === 'video' ? blob : null });
+    }, { ...kept, [kind]: blob });
 }
 
 /**

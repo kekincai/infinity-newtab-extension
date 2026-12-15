@@ -102,6 +102,7 @@ async function installChromeMock(page, seed = initialData, options = {}) {
             });
         }
         const openedTabs = [];
+        const navigations = [];
         window.chrome = {
             runtime: { id: 'e2e-infinity-newtab', lastError: null, getURL: () => `${location.origin}/icons/icon-48.png` },
             storage: {
@@ -111,7 +112,12 @@ async function installChromeMock(page, seed = initialData, options = {}) {
             },
             tabs: {
                 query(_query, callback) { return reply([], callback); },
-                update(_id, _properties, callback) { return reply(undefined, callback); },
+                getCurrent() { return Promise.resolve({ id: 99 }); },
+                update(id, properties, callback) {
+                    // Opening a page in this tab (an extension page cannot be reached with a plain link).
+                    if (properties?.url) navigations.push({ id, url: properties.url });
+                    return reply(undefined, callback);
+                },
                 create(properties) { openedTabs.push(properties); return Promise.resolve({ id: openedTabs.length, ...properties }); }
             },
             windows: { update(_id, _properties, callback) { return reply(undefined, callback); } },
@@ -129,6 +135,7 @@ async function installChromeMock(page, seed = initialData, options = {}) {
         window.__readRawSync = () => readArea(syncKey);
         window.__readMockLocal = () => readArea(localKey);
         window.__readOpenedTabs = () => [...openedTabs];
+        window.__readNavigations = () => [...navigations];
     }, { seed, history: historyItems, options });
 }
 
@@ -239,9 +246,12 @@ test('adds another extension page as a bookmark', async ({ page }) => {
     await dialog.getByRole('button', { name: '保存' }).click();
     const link = page.locator('.index-link', { hasText: '扩展工具' });
     await expect(link).toHaveAttribute('href', extensionPage);
+    // A plain click opens it here, as any other bookmark would; the middle button opens it in the background.
     await link.click();
-    const openedTabs = await page.evaluate(() => window.__readOpenedTabs());
-    expect(openedTabs).toEqual([{ url: extensionPage }]);
+    await expect.poll(() => page.evaluate(() => window.__readNavigations())).toEqual([{ id: 99, url: extensionPage }]);
+    expect(await page.evaluate(() => window.__readOpenedTabs())).toEqual([]);
+    await link.click({ button: 'middle' });
+    await expect.poll(() => page.evaluate(() => window.__readOpenedTabs())).toEqual([{ url: extensionPage, active: false }]);
     await expect(page).toHaveURL(/\/newtab\.html$/);
     const stored = await page.evaluate(() => window.__readMockSync().bookmarks);
     expect(stored.some((bookmark) => bookmark.url === extensionPage)).toBe(true);
@@ -839,6 +849,18 @@ test('searches straight from the home field', async ({ page }) => {
     await expect(page.locator('.search-row').nth(1)).toContainText('在 Bing 中搜索');
     await expect(input).toBeFocused();
 
+    // Accepting the completion keeps GitHub chosen, even though the full host also reads as an address.
+    await input.fill('git');
+    await expect(page.locator('.ghost-rest')).toHaveText('hub.com');
+    await page.keyboard.press('ArrowRight');
+    await expect(input).toHaveValue('github.com');
+    await expect(page.locator('.search-row[aria-selected="true"]')).toContainText('GitHub');
+    await expect(page.locator('.search-row[aria-selected="true"] small')).not.toContainText('https://');
+
+    // A framework or file name is a search, not a made-up address.
+    await input.fill('Vue.js');
+    await expect(page.locator('.search-heading').first()).not.toHaveText('网址');
+
     await input.fill('youtube.com');
     await expect(page.locator('.search-row').first()).toContainText('youtube.com');
     await expect(page.locator('.search-heading').first()).toHaveText('网址');
@@ -1376,8 +1398,11 @@ test('keeps dotted bookmark names, solid hover in reduced transparency, media re
     await page.locator('input[data-toggle="reduceTransparency"]').check();
     await page.keyboard.press('Escape');
     const settingsBtn = page.locator('.settings-trigger');
-    await settingsBtn.hover();
     await expect(settingsBtn).toHaveCSS('background-color', 'rgb(40, 40, 46)');
+    await settingsBtn.hover();
+    // Hover stays opaque, one step lighter, so the button still answers the pointer.
+    await expect.poll(() => settingsBtn.evaluate((element) => getComputedStyle(element).backgroundColor)).not.toBe('rgb(40, 40, 46)');
+    expect(await settingsBtn.evaluate((element) => getComputedStyle(element).backgroundColor)).not.toMatch(/rgba|\/ 0\./);
 
     // I4: settings search matches visible text inside the wallpaper card as well as data-search keywords.
     await openSettings(page, 'appearance');

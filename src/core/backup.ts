@@ -6,7 +6,7 @@ import type {
     WallpaperFraming,
     WallpaperSettings
 } from './types';
-import { ROOT_FOLDER, cleanText, compareBookmarks, normalizeUrl, sanitizeRemoteUrl } from './utils';
+import { ROOT_FOLDER, cleanText, compareBookmarks, isManagedFavicon, normalizeUrl, sanitizeRemoteUrl } from './utils';
 
 export const DEFAULT_SETTINGS: AppSettings = {
     layout: {
@@ -41,10 +41,15 @@ export const DEFAULT_SETTINGS: AppSettings = {
     }
 };
 
+/** Longer addresses cannot be saved to sync storage, so a backup cannot bring them in either. */
+export const MAX_URL_LENGTH = 2048;
+
 /** Turns a backup's `data` into a complete state; repeated addresses in one folder are merged. */
 export function sanitizeImportedData(value: unknown): AppState {
     if (!isRecord(value)) throw new Error('Backup data must be an object');
-    const bookmarks = sanitizeBookmarks(Array.isArray(value.bookmarks) ? value.bookmarks : [], true);
+    const entries = (Array.isArray(value.bookmarks) ? value.bookmarks : [])
+        .filter((raw) => !isRecord(raw) || normalizeUrl(raw.url).length <= MAX_URL_LENGTH);
+    const bookmarks = sanitizeBookmarks(entries, true);
     return {
         bookmarks,
         folders: normalizeFolders(value.folders, bookmarks),
@@ -164,7 +169,9 @@ export function sanitizeSettings(value: unknown): AppSettings {
 
 export function dataUrlToBlob(dataUrl: unknown): Blob | null {
     if (typeof dataUrl !== 'string' || !dataUrl.startsWith('data:')) return null;
-    const offset = dataUrl.indexOf(',');
+    // `;base64,` ends the header even when a parameter such as `codecs="vp8, opus"` holds a comma.
+    const marker = dataUrl.indexOf(';base64,');
+    const offset = marker >= 0 ? marker + ';base64'.length : dataUrl.indexOf(',');
     if (offset < 0) return null;
     const header = dataUrl.slice(0, offset);
     const payload = dataUrl.slice(offset + 1);
@@ -172,7 +179,7 @@ export function dataUrlToBlob(dataUrl: unknown): Blob | null {
     const mime = header.match(/^data:([^;,]+)/)?.[1] ?? 'application/octet-stream';
     try {
         // Decoded straight to bytes: no binary string as large as the video in between.
-        const bytes = header.includes(';base64')
+        const bytes = marker >= 0
             ? Uint8Array.fromBase64(payload)
             : new TextEncoder().encode(decodeURIComponent(payload));
         return new Blob([bytes], { type: mime });
@@ -187,7 +194,7 @@ export const MAX_INLINE_ICON_LENGTH = 4096;
 function sanitizeBookmarkIcon(value: unknown): string {
     const icon = sanitizeRemoteUrl(value, true);
     if (icon.startsWith('data:')) return icon.length > MAX_INLINE_ICON_LENGTH ? '' : icon;
-    return icon.length > 2048 ? '' : icon;
+    return icon.length > 2048 || isManagedFavicon(icon) ? '' : icon;
 }
 
 /** `local-<time>` / `online-<time>` name the cached media, so a new picture always reloads. */

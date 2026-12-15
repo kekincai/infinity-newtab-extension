@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { DEFAULT_SETTINGS, sanitizeImportedData, sanitizeSettings } from '../src/core/backup';
+import { DEFAULT_SETTINGS, dataUrlToBlob, sanitizeImportedData, sanitizeSettings } from '../src/core/backup';
 import { BOOKMARK_CHUNKS_KEY, bookmarkChunkKey, checkFolders, decodeBookmarks } from '../src/core/bookmark-storage';
 import { rankSites } from '../src/core/history';
 import { exclusive } from '../src/core/coordinator';
@@ -10,7 +10,6 @@ import { useOnlineWallpaper } from '../src/core/wallpaper-service';
 import {
     addressFromInput,
     bookmarkIcon,
-    bookmarkIconCanUpgrade,
     bookmarkIconFallback,
     bookmarkIconSrcSet,
     cleanText,
@@ -20,6 +19,18 @@ import {
     siteLabel
 } from '../src/core/utils';
 import { convexSquircle, precalculateDisplacements } from '../src/components/liquid-optics';
+
+// Chrome 140+ has Uint8Array.fromBase64 and the extension relies on it; Node 24 does not yet, so the
+// tests supply a strict stand-in. Without it every data URL decoded to null and backup tests passed for
+// the wrong reason.
+if (!('fromBase64' in Uint8Array)) {
+    Object.defineProperty(Uint8Array, 'fromBase64', {
+        value: (text: string) => {
+            if (text.length % 4 || !/^[A-Za-z0-9+/]*={0,2}$/.test(text)) throw new SyntaxError('Invalid base64');
+            return new Uint8Array(Buffer.from(text, 'base64'));
+        }
+    });
+}
 
 const syncData: Record<string, unknown> = {};
 const localData: Record<string, unknown> = {};
@@ -174,17 +185,23 @@ const extensionBackup = sanitizeImportedData({
 });
 assert.equal(extensionBackup.bookmarks[0].url, extensionPage, '导入备份时应保留扩展页面书签');
 
-const managedBookmark = { id: 10, name: 'Google', url: 'https://www.google.com/', icon: 'https://www.google.com/s2/favicons?domain=google.com&sz=64', folder: '全部', order: 0 };
-assert.ok(bookmarkIcon(managedBookmark).includes('size=128'), '旧 Google favicon 地址应切换到 Chrome 的高尺寸接口');
+const [managedBookmark] = sanitizeImportedData({
+    bookmarks: [{ id: 10, name: 'Google', url: 'https://www.google.com/', icon: 'https://www.google.com/s2/favicons?domain=google.com&sz=64' }]
+}).bookmarks;
+assert.equal(managedBookmark.icon, '', '旧 Google favicon 地址在读取时清空，不再占同步空间');
+assert.ok(bookmarkIcon(managedBookmark).includes('size=128'), '没有自定义图标时使用 Chrome 的高尺寸接口');
 assert.ok(bookmarkIconSrcSet(managedBookmark).includes('size=256'), '高 DPI 显示应准备更高尺寸的 favicon');
-assert.ok(bookmarkIconFallback(managedBookmark).startsWith('data:image/svg+xml;base64,PHN2Zy'), '托管 favicon 失败时应使用安全的本地占位图');
+assert.equal(bookmarkIconFallback(managedBookmark), '', 'Chrome favicon 失败时直接显示字母色块');
 assert.ok(faviconUrl(managedBookmark.url, 64).includes('size=64'));
 
 const customBookmark = { ...managedBookmark, icon: 'https://assets.example/icon.png' };
 assert.equal(bookmarkIcon(customBookmark), customBookmark.icon, '自定义图标不能被导入流程覆盖');
-assert.equal(bookmarkIconCanUpgrade(customBookmark), true, '自定义图标应允许检查实际分辨率');
-assert.equal(bookmarkIconCanUpgrade(managedBookmark), false, 'Chrome 管理的 favicon 不需要重复升级');
+assert.equal(bookmarkIconSrcSet(customBookmark), '', '自定义图标没有 srcset');
 assert.ok(bookmarkIconFallback(customBookmark).includes('size=128'), '自定义图标失败时应回退到本地 favicon');
+
+const longUrl = sanitizeImportedData({ bookmarks: [{ url: 'https://long.test/' + 'a'.repeat(2100) }, { url: 'https://short.test/' }] });
+assert.deepEqual(longUrl.bookmarks.map(b => b.url), ['https://short.test/'], '超过 2048 字符的网址无法同步保存，导入时过滤');
+
 
 const ranked = rankSites([
     { url: 'https://www.youtube.com/', title: 'YouTube', visitCount: 1, lastVisitTime: 150 },
@@ -258,6 +275,10 @@ assert.equal(siteLabel('docs.python.org'), 'Python');
 assert.equal(siteLabel('localhost'), 'localhost');
 assert.equal(siteLabel('192.168.1.1'), '192.168.1.1', 'IP 地址保持原样');
 assert.equal(isAddressLike('www.google.com'), true);
+assert.equal(isAddressLike('www.例子.com'), true);
+assert.equal(isAddressLike('www.example.com?a=1'), true);
+assert.equal(isAddressLike('www.Example.com'), true);
+assert.equal(isAddressLike('www'), false);
 assert.equal(isAddressLike('https://v2ex.com/'), true);
 assert.equal(isAddressLike('v2ex.com'), true);
 assert.equal(isAddressLike('localhost:3000'), true);
@@ -477,7 +498,16 @@ async function testInputAndBackups(): Promise<void> {
     assert.equal(addressFromInput('nas.local?key=123'), 'http://nas.local/?key=123');
     assert.equal(addressFromInput('example.com#intro'), 'https://example.com/#intro');
     assert.equal(addressFromInput('例子.测试'), 'https://xn--fsqu00a.xn--0zwm56d/');
-    for (const input of ['hello world', 'git', 'person@example.org', 'javascript:alert(0)']) assert.equal(addressFromInput(input), '');
+    assert.equal(await dataUrlToBlob('data:image/png;base64,YQ==')!.text(), 'a', 'Base64 数据应真正解码');
+    const codecs = dataUrlToBlob('data:video/webm; codecs="vp8, opus";base64,YWJj');
+    assert.equal(codecs?.type, 'video/webm', '含逗号的 MIME 参数不能截断数据');
+    assert.equal(await codecs!.text(), 'abc');
+    assert.equal(addressFromInput('GitHub.com'), 'https://github.com/');
+    assert.equal(addressFromInput('socket.io'), 'https://socket.io/');
+    assert.equal(addressFromInput('example.photography/about'), 'https://example.photography/about', '带路径时任何域名都算网址');
+    for (const input of ['hello world', 'git', 'person@example.org', 'javascript:alert(0)', 'Vue.js', 'Next.js', 'package.json', 'styles.css']) {
+        assert.equal(addressFromInput(input), '', `${input} 应作为搜索`);
+    }
     assert.equal(cleanText('a'.repeat(199) + '😀', 200), 'a'.repeat(199));
     assert.doesNotThrow(() => encodeURIComponent(cleanText('\uD800', 200)));
     assert.equal(sanitizeSettings({ wallpaper: { framing: { scale: 0.03 } } }).wallpaper.framing.scale, 0.03);

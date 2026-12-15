@@ -15,9 +15,6 @@ interface AriaNotificationOptions {
 }
 
 interface Document {
-    ariaNotify(announcement: string, options?: AriaNotificationOptions): void;
-}
-
-interface Element {
-    ariaNotify(announcement: string, options?: AriaNotificationOptions): void;
+    /** Missing outside Chrome, e.g. in a preview of the page in another browser. */
+    ariaNotify?(announcement: string, options?: AriaNotificationOptions): void;
 }

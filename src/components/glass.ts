@@ -45,7 +45,8 @@ export class GlassSystem extends HTMLElement {
                     else this.tracked.forEach((_, element) => this.refract(element));
                 }
                 if (this.hdr.active) moved = true;
-            } else if (this.hdr.active && !moved && includesGlass(record.target)) {
+            } else if (this.hdr.active && !moved && (record.attributeName === 'hidden' || includesGlass(record.target))) {
+                // Showing or hiding any element can move the glass around it without resizing it.
                 moved = true;
             }
         }
@@ -58,8 +59,8 @@ export class GlassSystem extends HTMLElement {
     private hovered: HTMLElement | null = null;
     private pointer = { x: -1e4, y: -1e4 };
     private smoothPointer = { x: -1e4, y: -1e4 };
-    /** Until then the pointer light keeps easing. */
-    private settleUntil = 0;
+    /** True while some control still shows the pointer light; only then does a pointer move change the picture. */
+    private lit = false;
     /** Until then every frame re-measures where the controls are. */
     private measureUntil = 0;
     private frame = 0;
@@ -111,6 +112,8 @@ export class GlassSystem extends HTMLElement {
             if (this.tracked.has(element)) return;
             this.tracked.set(element, { shapeKey: '', glint: 0 });
             this.resizeObserver.observe(element);
+            // The observer's first report comes a frame later; until then the control would have no bend.
+            this.refract(element);
         });
         this.tracked.forEach((state, element) => {
             if (element.isConnected) return;
@@ -203,7 +206,9 @@ export class GlassSystem extends HTMLElement {
             element.style.setProperty('--glint-x', `${event.clientX - rect.left}px`);
             element.style.setProperty('--glint-y', `${event.clientY - rect.top}px`);
         }
-        this.ease();
+        // Away from the glass the pointer lights nothing: the light just waits where the pointer is.
+        if (element || this.lit) this.ease();
+        else this.smoothPointer = { ...this.pointer };
     };
 
     private readonly onPointerLeave = (): void => {
@@ -221,7 +226,6 @@ export class GlassSystem extends HTMLElement {
     /** Only the pointer moved: the light eases towards it over rims already measured. */
     private ease(): void {
         if (!this.hdr.active) return;
-        this.settleUntil = performance.now() + SETTLE_MS;
         if (!this.frame) this.frame = requestAnimationFrame(this.tick);
     }
 
@@ -238,16 +242,21 @@ export class GlassSystem extends HTMLElement {
         let moving = Math.abs(this.pointer.x - this.smoothPointer.x) + Math.abs(this.pointer.y - this.smoothPointer.y) > 0.5;
         const remeasure = time < this.measureUntil;
         const rims: GlassRim[] = [];
+        let lit = false;
         this.tracked.forEach((state, element) => {
             const target = element === this.hovered ? 1 : 0;
             state.glint += (target - state.glint) * fade;
             if (Math.abs(target - state.glint) > 0.01) moving = true;
+            else state.glint = target;
+            lit ||= state.glint > 0;
             if (rims.length >= MAX_RIMS) return;
             if (remeasure || state.rim === undefined) state.rim = measure(element);
             if (state.rim) rims.push({ ...state.rim, glint: state.glint });
         });
+        this.lit = lit;
         this.hdr.update(rims, this.smoothPointer);
-        if (moving || time < this.settleUntil || remeasure) this.frame = requestAnimationFrame(this.tick);
+        // Frames stop once nothing changes; the picture would only be drawn again the same.
+        if (moving || remeasure) this.frame = requestAnimationFrame(this.tick);
         else this.lastTick = 0;
     };
 }
@@ -255,7 +264,7 @@ export class GlassSystem extends HTMLElement {
 /** Where the control is on screen and how visible it is; null when hidden, faded out or covered. */
 function measure(element: HTMLElement): GlassRim | null {
     const rect = element.getBoundingClientRect();
-    if (rect.width < 1 || rect.height < 1 || rect.bottom < 0 || rect.top > innerHeight) return null;
+    if (rect.width < 1 || rect.height < 1 || rect.bottom < 0 || rect.top > innerHeight || rect.right < 0 || rect.left > innerWidth) return null;
     let opacity = 1;
     for (let node: Element | null = element; node && opacity > 0.02; node = node.parentElement) {
         const style = getComputedStyle(node);
@@ -263,8 +272,16 @@ function measure(element: HTMLElement): GlassRim | null {
         opacity *= Number(style.opacity);
     }
     if (opacity <= 0.02) return null;
-    const top = document.elementFromPoint(rect.left + rect.width / 2, rect.top + rect.height / 2);
-    if (!top || !(element.contains(top) || top.contains(element))) return null;
+    // The rim layer sits above the home screen: a control even partly under a dropdown or banner gets no rim,
+    // or the rim would be drawn over that panel. The centre and points near each corner are checked.
+    const inset = Math.min(rect.width, rect.height) / 4;
+    const points = [[rect.width / 2, rect.height / 2], [inset, inset], [rect.width - inset, inset], [inset, rect.height - inset], [rect.width - inset, rect.height - inset]];
+    for (const [index, [x, y]] of points.entries()) {
+        const top = document.elementFromPoint(rect.left + x, rect.top + y);
+        // A corner off screen reports nothing; only the centre has to be on screen.
+        if (!top && index > 0) continue;
+        if (!top || !(element.contains(top) || top.contains(element))) return null;
+    }
     // Scaled while pressed: the corner shrinks with the box.
     const scale = rect.width / Math.max(1, element.offsetWidth);
     const radius = cornerRadius(getComputedStyle(element).borderTopLeftRadius, element.offsetWidth, element.offsetHeight) * scale;

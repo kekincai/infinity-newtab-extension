@@ -1,7 +1,6 @@
 import type { Bookmark } from '../core/types';
 import {
     bookmarkIcon,
-    bookmarkIconCanUpgrade,
     bookmarkIconFallback,
     bookmarkIconSrcSet,
     cleanDisplayName,
@@ -30,13 +29,20 @@ export function siteIcon({ url, name, bookmark }: IconSource, className: string,
     const host = hostOf(url);
     const letter = Array.from(cleanDisplayName(name) || host || '?')[0]?.toUpperCase() ?? '?';
     const [from, to, ink] = TILE_COLORS[hash(host) % TILE_COLORS.length];
-    const image = bookmark
-        ? `<img referrerpolicy="no-referrer" src="${escapeHtml(bookmarkIcon(bookmark))}" srcset="${escapeHtml(bookmarkIconSrcSet(bookmark))}" sizes="${size}px" data-icon-fallback="${escapeHtml(bookmarkIconFallback(bookmark))}" data-icon-can-upgrade="${bookmarkIconCanUpgrade(bookmark)}" alt="" decoding="async" draggable="false">`
-        : `<img referrerpolicy="no-referrer" src="${escapeHtml(faviconUrl(url))}" srcset="${escapeHtml(faviconSrcSet(url))}" sizes="${size}px" alt="" loading="lazy" decoding="async" draggable="false">`;
+    const srcset = bookmark ? bookmarkIconSrcSet(bookmark) : faviconSrcSet(url);
+    const fallback = bookmark ? bookmarkIconFallback(bookmark) : '';
+    const image = `<img referrerpolicy="no-referrer" src="${escapeHtml(bookmark ? bookmarkIcon(bookmark) : faviconUrl(url))}"`
+        + (srcset ? ` srcset="${escapeHtml(srcset)}" sizes="${size}px"` : '')
+        + (fallback ? ` data-icon-fallback="${escapeHtml(fallback)}" data-icon-size="${size}"` : '')
+        + ` alt="" ${bookmark ? '' : 'loading="lazy" '}decoding="async" draggable="false">`;
     return `<span class="app-icon ${className}" style="--tile-from:${from};--tile-to:${to};--tile-ink:${ink}">${image}<span class="app-letter" aria-hidden="true">${escapeHtml(letter)}</span></span>`;
 }
 
-/** Custom icon → Chrome favicon → letter tile. Tiny custom rasters upgrade to the favicon. */
+/**
+ * Custom icon → Chrome favicon → letter tile. A custom raster too small to be
+ * sharp at its size on this screen gives way to Chrome's favicon; a vector
+ * icon is sharp at any size and stays.
+ */
 export function bindSiteIcons(root: ParentNode): void {
     root.querySelectorAll<HTMLImageElement>('.app-icon > img').forEach((image) => {
         if (image.dataset.bound) return;
@@ -44,7 +50,7 @@ export function bindSiteIcons(root: ParentNode): void {
         const tile = image.parentElement!;
         const fallback = image.dataset.iconFallback;
         const useFallback = () => {
-            if (!fallback || image.dataset.fallbackUsed === 'true' || fallback.startsWith('data:')) {
+            if (!fallback || image.dataset.fallbackUsed === 'true') {
                 tile.classList.add('is-letter');
                 return;
             }
@@ -53,16 +59,17 @@ export function bindSiteIcons(root: ParentNode): void {
             image.src = fallback;
         };
         image.addEventListener('load', () => {
-            if (image.dataset.iconCanUpgrade === 'true'
-                && image.dataset.fallbackUsed !== 'true'
-                && image.naturalWidth > 0
-                && image.naturalWidth < 64) {
-                useFallback();
-            }
+            if (!fallback || image.dataset.fallbackUsed === 'true' || isVector(image.currentSrc || image.src)) return;
+            const needed = Number(image.dataset.iconSize) * (window.devicePixelRatio || 1);
+            if (image.naturalWidth > 0 && image.naturalWidth < needed) useFallback();
         });
         image.addEventListener('error', useFallback);
         if (image.complete && image.naturalWidth === 0 && image.getAttribute('src')) useFallback();
     });
+}
+
+function isVector(src: string): boolean {
+    return /^data:image\/svg\+xml[;,]/i.test(src) || /\.svg$/i.test(URL.parse(src)?.pathname ?? '');
 }
 
 export function hostOf(url: string): string {

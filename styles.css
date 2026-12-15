@@ -267,11 +267,15 @@ body.glass-tinted .search-field:focus-within {
 }
 
 body.reduce-transparency .glass,
-body.reduce-transparency .glass:hover,
 body.reduce-transparency .search-field:focus-within,
 body.reduce-transparency .glass-panel {
     background: var(--panel-solid);
     backdrop-filter: none;
+}
+
+/* Still opaque, a step towards the text colour, so hover shows without the glass light. */
+body.reduce-transparency .glass:hover {
+    background: color-mix(in srgb, var(--panel-solid), var(--fg) 10%);
 }
 
 body.reduce-transparency .glass::after {

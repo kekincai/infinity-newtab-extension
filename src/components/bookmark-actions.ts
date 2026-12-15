@@ -4,8 +4,6 @@ import { ROOT_FOLDER, cleanText, compareBookmarks, isAddressLike, siteLabel } fr
 import { ICONS } from './icons';
 import { type MenuAnchor, type MenuItem, confirmAction, notifyError, openMenu, promptText } from './ui-layer';
 
-export { ROOT_FOLDER };
-
 /** What the bookmark dialog opens with: a bookmark to edit, or a folder and draft to add to. */
 export type BookmarkDialogDetail = { bookmark?: Bookmark; folder?: string; draft?: { url: string; name: string } };
 
@@ -28,11 +26,31 @@ export function bookmarkName(bookmark: Bookmark): string {
     return name && !isAddressLike(name) ? name : siteLabel(new URL(bookmark.url).hostname);
 }
 
-/** Extension pages cannot be opened through a plain link from another extension, so they go through the tabs API. */
-export function interceptExtensionLink(event: MouseEvent, url: string): void {
-    if (event.defaultPrevented || new URL(url).protocol !== 'chrome-extension:') return;
+export function isExtensionUrl(url: string): boolean {
+    return URL.parse(url)?.protocol === 'chrome-extension:';
+}
+
+/**
+ * Extension pages cannot be opened through a plain link from another
+ * extension, so they go through the tabs API, the way the link would have
+ * opened: here, in a new tab (setting or `target`), or in the background
+ * (⌘/Ctrl-click or the middle button).
+ */
+export function interceptExtensionLink(event: MouseEvent, link: HTMLAnchorElement): void {
+    if (event.defaultPrevented || !isExtensionUrl(link.href)) return;
     event.preventDefault();
-    void openInNewTab(url, event.ctrlKey || event.metaKey);
+    const background = event.ctrlKey || event.metaKey || event.button === 1;
+    if (background || link.target === '_blank') void openInNewTab(link.href, background);
+    else void openInThisTab(link.href);
+}
+
+export async function openInThisTab(url: string): Promise<void> {
+    try {
+        const tab = await chrome.tabs.getCurrent();
+        await chrome.tabs.update(tab?.id, { url });
+    } catch (error) {
+        notifyError(error);
+    }
 }
 
 export async function openInNewTab(url: string, background = false): Promise<boolean> {
@@ -91,7 +109,7 @@ export function siteMenu(source: HTMLElement, site: RecentSite, at: MenuAnchor):
 export async function moveBookmark(id: Bookmark['id'], folder: string, targetId?: Bookmark['id'], announcement = ''): Promise<boolean> {
     try {
         await appStore.moveBookmark(id, folder, targetId);
-        if (announcement) document.ariaNotify(announcement);
+        if (announcement) document.ariaNotify?.(announcement);
         return true;
     } catch (error) {
         notifyError(error);

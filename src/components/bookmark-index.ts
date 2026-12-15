@@ -1,10 +1,9 @@
 import { historyChanges, loadRecentSites } from '../core/history';
 import { appStore, type StoreChangeKey } from '../core/store';
 import type { Bookmark, RecentSite } from '../core/types';
-import { compareBookmarks, escapeHtml } from '../core/utils';
+import { ROOT_FOLDER, compareBookmarks, escapeHtml } from '../core/utils';
 import { StoreElement } from './base';
 import {
-    ROOT_FOLDER,
     bookmarkMenu,
     bookmarkName,
     createFolder,
@@ -27,8 +26,6 @@ const ROW_HEIGHT = 28;
 /** The index may grow up to this share of the window before it scrolls sideways instead. */
 const MAX_HEIGHT_SHARE = 0.4;
 const RECENT_LIMIT = 8;
-/** The dragged bookmark's id travels under its own type; text/plain keeps the link's address for drops outside the page. */
-const BOOKMARK_TYPE = 'application/x-newtab-bookmark';
 /** CSS size of the favicons in the index, so the browser picks a matching resolution. */
 const ICON_SIZE = 16;
 
@@ -52,6 +49,7 @@ export class BookmarkIndex extends StoreElement {
         this.listeners = new AbortController();
         const { signal } = this.listeners;
         this.addEventListener('click', this.onClick, { signal });
+        this.addEventListener('auxclick', this.onAuxClick, { signal });
         this.addEventListener('contextmenu', this.onContextMenu, { signal });
         this.addEventListener('dragstart', this.onDragStart, { signal });
         this.addEventListener('dragover', this.onDragOver, { signal });
@@ -292,7 +290,13 @@ export class BookmarkIndex extends StoreElement {
             return;
         }
         const link = target.closest<HTMLAnchorElement>('a.index-link');
-        if (link) interceptExtensionLink(event, link.href);
+        if (link) interceptExtensionLink(event, link);
+    };
+
+    /** The middle button opens links in a background tab; extension pages need the tabs API for that too. */
+    private readonly onAuxClick = (event: MouseEvent): void => {
+        const link = (event.target as HTMLElement).closest<HTMLAnchorElement>('a.index-link');
+        if (link && event.button === 1) interceptExtensionLink(event, link);
     };
 
     private readonly onContextMenu = (event: MouseEvent): void => {
@@ -334,7 +338,6 @@ export class BookmarkIndex extends StoreElement {
         const link = (event.target as HTMLElement).closest<HTMLElement>('[data-bookmark-id]');
         if (!link) return;
         this.draggingId = link.dataset.bookmarkId ?? null;
-        event.dataTransfer?.setData(BOOKMARK_TYPE, this.draggingId ?? '');
         // Copy and link let other apps take the address; inside the index the drop is always a move.
         if (event.dataTransfer) event.dataTransfer.effectAllowed = 'copyMove';
         link.classList.add('is-dragging');

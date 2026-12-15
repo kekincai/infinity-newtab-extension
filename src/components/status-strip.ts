@@ -20,27 +20,45 @@ export class StatusStrip extends StoreElement {
     private refreshToken = 0;
     private battery: BatteryEvents | null = null;
     private showStatus = false;
+    private watching = false;
 
     connectedCallback(): void {
         super.connectedCallback();
-        void this.refresh();
         document.addEventListener('visibilitychange', this.onVisibility);
-        chrome.tabs?.onUpdated?.addListener(this.onTabUpdated);
-        chrome.tabs?.onRemoved?.addListener(this.scheduleRefresh);
-        chrome.downloads?.onCreated?.addListener(this.scheduleRefresh);
-        chrome.downloads?.onChanged?.addListener(this.scheduleRefresh);
-        void navigator.getBattery?.().then((battery) => {
-            if (!this.isConnected) return;
-            this.battery = battery as unknown as BatteryEvents;
-            this.battery.addEventListener?.('levelchange', this.scheduleRefresh);
-            this.battery.addEventListener?.('chargingchange', this.scheduleRefresh);
-        }).catch(() => undefined);
+        this.syncWatching();
     }
 
     disconnectedCallback(): void {
         super.disconnectedCallback();
         window.clearTimeout(this.refreshTimer);
         document.removeEventListener('visibilitychange', this.onVisibility);
+        this.stopWatching();
+    }
+
+    /** Tab, download and battery events are only listened to while the capsules are shown. */
+    private syncWatching(): void {
+        if (!this.showStatus) {
+            this.stopWatching();
+            this.status = { media: null, downloads: [], battery: null };
+            return;
+        }
+        void this.refresh();
+        if (this.watching) return;
+        this.watching = true;
+        chrome.tabs?.onUpdated?.addListener(this.onTabUpdated);
+        chrome.tabs?.onRemoved?.addListener(this.scheduleRefresh);
+        chrome.downloads?.onCreated?.addListener(this.scheduleRefresh);
+        chrome.downloads?.onChanged?.addListener(this.scheduleRefresh);
+        void navigator.getBattery?.().then((battery) => {
+            if (!this.watching || this.battery) return;
+            this.battery = battery as unknown as BatteryEvents;
+            this.battery.addEventListener?.('levelchange', this.scheduleRefresh);
+            this.battery.addEventListener?.('chargingchange', this.scheduleRefresh);
+        }).catch(() => undefined);
+    }
+
+    private stopWatching(): void {
+        this.watching = false;
         chrome.tabs?.onUpdated?.removeListener(this.onTabUpdated);
         chrome.tabs?.onRemoved?.removeListener(this.scheduleRefresh);
         chrome.downloads?.onCreated?.removeListener(this.scheduleRefresh);
@@ -68,7 +86,7 @@ export class StatusStrip extends StoreElement {
     protected handleStoreChange(): void {
         if (this.showStatus === appStore.state.settings.layout.showStatus) return;
         this.render();
-        void this.refresh();
+        this.syncWatching();
     }
 
     protected render(): void {
@@ -78,6 +96,11 @@ export class StatusStrip extends StoreElement {
             ? ['media-open', 'media-mute', 'download-capsule'].find((name) => document.activeElement?.classList.contains(name))
             : undefined;
         this.hidden = !this.showStatus;
+        if (!this.showStatus) {
+            // Hidden capsules hold no glass for the glass system to track.
+            this.replaceChildren();
+            return;
+        }
         const { media, downloads, battery } = this.status;
         const muteLabel = media?.muted ? '取消静音' : '静音';
         this.innerHTML = [
