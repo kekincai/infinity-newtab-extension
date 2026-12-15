@@ -1,0 +1,70 @@
+<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink"
+     viewBox="0 0 128 128" width="512" height="512">
+  <title>Infinity New Tab · 小铃铛</title>
+  <defs>
+    <linearGradient id="hood" x2=".2" y2="1">
+      <stop stop-color="#5de7ff"/>
+      <stop offset=".53" stop-color="#0fb5ff"/>
+      <stop offset="1" stop-color="#147aea"/>
+    </linearGradient>
+    <linearGradient id="fur" x2="0" y2="1">
+      <stop offset=".68" stop-color="#fffefb"/>
+      <stop offset="1" stop-color="#d9f3ff"/>
+    </linearGradient>
+    <linearGradient id="iris" x2="0" y2="1">
+      <stop offset=".47" stop-color="#192040"/>
+      <stop offset="1" stop-color="#465da3"/>
+    </linearGradient>
+    <linearGradient id="bell" x2="0" y2="1">
+      <stop stop-color="#fff790"/>
+      <stop offset=".6" stop-color="#ffda3a"/>
+      <stop offset="1" stop-color="#ff9b24"/>
+    </linearGradient>
+    <g id="eye">
+      <ellipse rx="10.5" ry="12" fill="url(#iris)"/>
+      <circle cx="-3.3" cy="-4.6" r="4.1" fill="white"/>
+      <circle cx="4.4" cy="3.8" r="2" fill="white"/>
+      <path d="M-4 8Q-2 9.5 1 9" fill="none" stroke="#84dfff" stroke-width="1.9"/>
+    </g>
+    <g id="cheek">
+      <ellipse cx="28" cy="79" rx="9" ry="5" fill="#ffadbc"/>
+      <path d="M26 77.5L24 80.5M31 77.5L29 80.5" stroke="#ff778f" stroke-width="2"/>
+      <path d="M4 67L18 70M5 82L16 80" stroke="#193460" stroke-width="3"/>
+    </g>
+    <g id="paw" stroke-linecap="round">
+      <path d="M-14 1C-15-14 8-19 13-4C19 13 8 14-3 13Q-15 12-14 1Z"
+            fill="url(#fur)" stroke="#173566" stroke-width="3.6"/>
+      <path d="M-5 5V10.7M3 6V11.1" stroke="#5485ad" stroke-width="2.2"/>
+    </g>
+  </defs>
+  <g stroke-linecap="round" stroke-linejoin="round">
+    <!-- A kitten peeking out of a blue hood. -->
+    <path fill="url(#hood)" stroke="#173566" stroke-width="4"
+          d="M10 44C8 32 9 8 16 5C23 2 38 11 46 17Q64 13 82 17C90 11 105 2 112 5C119 8 120 32 118 44C135 78 121 109 89 113Q64 117 39 113C7 109-7 78 10 44Z"/>
+    <path fill="#ffafbd" stroke="#2163a0" stroke-width="2.5"
+          d="M20 34Q17 19 21 15Q24 13 37 22Q27 26 20 34ZM108 34Q111 19 107 15Q104 13 91 22Q101 26 108 34Z"/>
+    <path d="M34 32Q42 26 54 25M60 24.5H62" stroke="white" stroke-opacity=".75" stroke-width="4" fill="none"/>
+    <path fill="url(#fur)" d="M64 42C44 32 16 41 12 67C8 95 32 105 64 105S120 95 116 67C112 41 84 32 64 42Z"/>
+    <use xlink:href="#cheek"/>
+    <use xlink:href="#cheek" transform="translate(128 0) scale(-1 1)"/>
+    <use xlink:href="#eye" x="39" y="63"/>
+    <use xlink:href="#eye" x="89" y="63"/>
+
+    <!-- Smile and cherry nose -->
+    <path d="M55 79Q56 91 64 91T73 79L64 76Z" fill="#872847"/>
+    <path d="M57 84Q64 80 71 84Q69 91 64 91T57 84Z" fill="#ff7284"/>
+    <path d="M55 80Q56 91 64 91T73 80M52 76Q56 83 64 76Q72 83 76 76M64 72V76"
+          stroke="#30253b" stroke-width="3" fill="none"/>
+    <ellipse cx="64" cy="68.5" rx="6.6" ry="5.7" fill="#ff3f52" stroke="#9f2141" stroke-width="1.8"/>
+    <ellipse cx="62" cy="66.6" rx="2" ry="1.4" fill="#fff"/>
+
+    <!-- Collar and infinity charm -->
+    <path d="M25 99Q64 109 103 99V114Q64 125 25 114Z" fill="#ff374f" stroke="#173566" stroke-width="3.6"/>
+    <circle cx="64" cy="112" r="13.7" fill="url(#bell)" stroke="#55314a" stroke-width="3"/>
+    <path d="M57 104Q59 102 62 102" stroke="#fff" stroke-width="2" fill="none"/>
+    <path d="M64 112C61 108 60 108 58.5 108A4 4 0 0 0 58.5 116C62 116 66 108 69.5 108A4 4 0 0 1 69.5 116Q67 116 64 112Z"
+          stroke="#793c1c" stroke-width="2.9" fill="none"/>
+    <use xlink:href="#paw" transform="translate(28 106) rotate(9)"/>
+    <use xlink:href="#paw" transform="translate(100 106) scale(-1 1) rotate(9)"/>
+  </g>
+</svg>
