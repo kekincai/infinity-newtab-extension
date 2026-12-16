@@ -25,9 +25,7 @@ export class BookmarkDialog extends HTMLElement {
         if (!select) return;
         const current = select.value;
         const selected = appStore.state.folders.includes(current) ? current : ROOT_FOLDER;
-        select.innerHTML = appStore.state.folders
-            .map((item) => `<option value="${escapeHtml(item)}" ${item === selected ? 'selected' : ''}>${escapeHtml(folderLabel(item))}</option>`)
-            .join('');
+        select.innerHTML = folderOptions(selected);
     };
 
     private readonly onOpen = (event: CustomEvent<DialogDetail>): void => {
@@ -58,7 +56,7 @@ export class BookmarkDialog extends HTMLElement {
                     </label>
                     <label class="field">
                         <span>文件夹</span>
-                        <span class="select-wrap"><select name="folder">${appStore.state.folders.map((item) => `<option value="${escapeHtml(item)}" ${item === selected ? 'selected' : ''}>${escapeHtml(folderLabel(item))}</option>`).join('')}</select></span>
+                        <span class="select-wrap"><select name="folder">${folderOptions(selected)}</select></span>
                     </label>
                     <details class="field-advanced" ${bookmark?.icon ? 'open' : ''}>
                         <summary>自定义图标</summary>
@@ -94,14 +92,10 @@ export class BookmarkDialog extends HTMLElement {
             urlInput.removeAttribute('aria-invalid');
             urlInput.removeAttribute('aria-describedby');
         };
-        urlInput.addEventListener('input', () => {
+        [urlInput, iconInput].forEach((input) => input.addEventListener('input', () => {
             clearError();
             updatePreview();
-        });
-        iconInput.addEventListener('input', () => {
-            clearError();
-            updatePreview();
-        });
+        }));
         form.querySelector<HTMLInputElement>('input[name="name"]')?.addEventListener('input', clearError);
         form.querySelector<HTMLSelectElement>('select[name="folder"]')?.addEventListener('change', clearError);
         form.querySelector('.cancel-dialog')?.addEventListener('click', () => this.close());
@@ -157,4 +151,10 @@ export class BookmarkDialog extends HTMLElement {
         else dialog?.remove();
         this.editing = undefined;
     }
+}
+
+function folderOptions(selected: string): string {
+    return appStore.state.folders
+        .map((item) => `<option value="${escapeHtml(item)}" ${item === selected ? 'selected' : ''}>${escapeHtml(folderLabel(item))}</option>`)
+        .join('');
 }

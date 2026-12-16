@@ -241,13 +241,16 @@ export async function validateLocalMedia(file: Blob, kind: MediaKind): Promise<v
         await waitForVideo(video);
         await video.play().catch(() => { throw new Error('视频无法播放，背景没有更改'); });
     } finally {
-        if (video) {
-            video.pause();
-            video.removeAttribute('src');
-            video.load();
-        }
+        if (video) releaseVideo(video);
         URL.revokeObjectURL(url);
     }
+}
+
+/** Stops a video and lets go of its file, so the decoder and the blob can be freed. */
+export function releaseVideo(video: HTMLVideoElement): void {
+    video.pause();
+    video.removeAttribute('src');
+    video.load();
 }
 
 async function waitForVideo(video: HTMLVideoElement): Promise<void> {

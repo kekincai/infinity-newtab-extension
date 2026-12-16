@@ -1,4 +1,5 @@
 import type { WallpaperFraming } from '../core/types';
+import { clamp } from '../core/utils';
 import { hasOpenLayer } from './ui-layer';
 
 const MAX_SCALE = 5;
@@ -381,10 +382,6 @@ export function isDefault(framing: WallpaperFraming): boolean {
 
 export function sameFraming(left: WallpaperFraming, right: WallpaperFraming): boolean {
     return Math.abs(left.scale - right.scale) < 0.001 && Math.abs(left.x - right.x) < 0.001 && Math.abs(left.y - right.y) < 0.001;
-}
-
-function clamp(value: number, minimum: number, maximum: number): number {
-    return Math.min(maximum, Math.max(minimum, value));
 }
 
 /** Four decimals are plenty for a framing and keep the saved settings small. */
