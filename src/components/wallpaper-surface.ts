@@ -2,7 +2,7 @@ import { exclusive } from '../core/coordinator';
 import { mediaStore } from '../core/media-store';
 import { appStore } from '../core/store';
 import type { ResolvedTheme } from '../core/types';
-import { SCENE_BACKDROP, backdropOf, samplePixels, toneOf } from '../core/wallpaper-service';
+import { SCENE_BACKDROP, backdropOf, releaseVideo, samplePixels, toneOf } from '../core/wallpaper-service';
 import { StoreElement } from './base';
 import { notifyError } from './ui-layer';
 import { WallpaperFramer, sameFraming } from './wallpaper-framing';
@@ -255,10 +255,7 @@ export class WallpaperSurface extends StoreElement {
                 candidateUrl = '';
             } else {
                 if (token !== this.renderToken) return;
-                this.pictureTone = 'dark';
-                this.commitMedia(host, null, '', '');
-                host.innerHTML = SCENE;
-                this.setPicture(SCENE_SIZE, SCENE_BACKDROP);
+                this.showScene(host);
             }
             this.appliedMediaKey = mediaKey;
             this.failedMediaKey = '';
@@ -267,11 +264,8 @@ export class WallpaperSurface extends StoreElement {
         } catch (error) {
             if (token === this.renderToken) {
                 if (!this.appliedMediaKey) {
-                    this.commitMedia(host, null, '', '');
-                    host.innerHTML = SCENE;
                     this.appliedMediaKey = 'gradient:';
-                    this.pictureTone = 'dark';
-                    this.setPicture(SCENE_SIZE, SCENE_BACKDROP);
+                    this.showScene(host);
                 }
                 this.syncPlayback();
                 this.failedMediaKey = mediaKey;
@@ -282,6 +276,14 @@ export class WallpaperSurface extends StoreElement {
             if (candidateUrl) URL.revokeObjectURL(candidateUrl);
             if (this.renderToken === token) this.pendingMediaKey = '';
         }
+    }
+
+    /** The built-in scene: the gradient wallpaper, and the fallback when nothing else has loaded. */
+    private showScene(host: HTMLDivElement): void {
+        this.pictureTone = 'dark';
+        this.commitMedia(host, null, '', '');
+        host.innerHTML = SCENE;
+        this.setPicture(SCENE_SIZE, SCENE_BACKDROP);
     }
 
     private commitMedia(host: HTMLDivElement, video: HTMLVideoElement | null, objectUrl: string, background: string): void {
@@ -322,9 +324,7 @@ export class WallpaperSurface extends StoreElement {
     }
 
     private disposeVideo(video: HTMLVideoElement): void {
-        video.pause();
-        video.removeAttribute('src');
-        video.load();
+        releaseVideo(video);
         video.remove();
     }
 }

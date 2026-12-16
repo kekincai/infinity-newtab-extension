@@ -8,6 +8,10 @@ const LOCAL_HOST = /^(localhost|.+\.localhost|.+\.local|\d{1,3}(\.\d{1,3}){3}|\[
 /** Bookmarks outside any folder are stored under this name, as they were in every earlier version. */
 export const ROOT_FOLDER = '全部';
 
+export function clamp(value: number, minimum: number, maximum: number): number {
+    return Math.min(maximum, Math.max(minimum, value));
+}
+
 export function escapeHtml(value: unknown): string {
     return String(value ?? '')
         .replaceAll('&', '&amp;')

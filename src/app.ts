@@ -12,7 +12,7 @@ import { GlassSystem } from './components/glass';
 import { SearchBox } from './components/search-box';
 import { SettingsPanel } from './components/settings-panel';
 import { StatusStrip } from './components/status-strip';
-import { hasOpenLayer, notify, notifyError } from './components/ui-layer';
+import { hasOpenLayer, notify, notifyError, withBusy } from './components/ui-layer';
 import { WallpaperBadge } from './components/wallpaper-badge';
 import { WallpaperSurface } from './components/wallpaper-surface';
 
@@ -100,7 +100,7 @@ class InfinityNewTabApp extends HTMLElement {
             <glass-system></glass-system>
         `;
         this.querySelector('.settings-trigger')?.addEventListener('click', () => this.settings?.open());
-        this.querySelector('.shuffle-wallpaper')?.addEventListener('click', (event) => void this.shuffleWallpaper(event.currentTarget as HTMLButtonElement));
+        this.querySelector('.shuffle-wallpaper')?.addEventListener('click', (event) => void withBusy(event.currentTarget as HTMLButtonElement, useOnlineWallpaper, false));
     }
 
     private get search(): SearchBox | null {
@@ -109,20 +109,6 @@ class InfinityNewTabApp extends HTMLElement {
 
     private get settings(): SettingsPanel | null {
         return this.querySelector('settings-panel');
-    }
-
-    private async shuffleWallpaper(button: HTMLButtonElement): Promise<void> {
-        if (button.classList.contains('is-busy')) return;
-        button.classList.add('is-busy');
-        button.setAttribute('aria-busy', 'true');
-        try {
-            await useOnlineWallpaper();
-        } catch (error) {
-            notifyError(error);
-        } finally {
-            button.classList.remove('is-busy');
-            button.removeAttribute('aria-busy');
-        }
     }
 
     /**

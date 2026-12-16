@@ -167,7 +167,8 @@ kbd {
     fill: currentColor;
 }
 
-:focus-visible {
+:focus-visible,
+.switch input:focus-visible + .switch-track {
     outline: 2px solid var(--focus);
     outline-offset: 2px;
 }
@@ -312,7 +313,8 @@ glass-system {
 
 /* ---- Buttons and controls ----------------------------------------------- */
 
-.round-button {
+.round-button,
+.media-mute {
     display: grid;
     width: 36px;
     height: 36px;
@@ -513,11 +515,6 @@ glass-system {
 
 .switch input:checked:active + .switch-track .switch-thumb {
     translate: 12px;
-}
-
-.switch input:focus-visible + .switch-track {
-    outline: 2px solid var(--focus);
-    outline-offset: 2px;
 }
 
 .slider {
@@ -788,7 +785,6 @@ status-strip {
 .capsule-text strong {
     overflow: hidden;
     max-width: 220px;
-    font-size: 13px;
     font-weight: 600;
     text-overflow: ellipsis;
 }
@@ -826,18 +822,7 @@ status-strip {
 }
 
 .media-mute {
-    display: grid;
-    width: 36px;
-    height: 36px;
-    flex: none;
-    place-items: center;
-    border-radius: 999px;
     background: var(--fill-2);
-}
-
-.media-mute .icon {
-    width: 17px;
-    height: 17px;
 }
 
 /* Clock and search sit top-left like a caption, the bookmarks run along the
@@ -914,11 +899,6 @@ search-box {
     flex: 1;
 }
 
-.search-input input,
-.search-ghost {
-    font-size: 14px;
-}
-
 .search-input input {
     width: 100%;
     padding: 0;
@@ -957,7 +937,8 @@ search-box {
     font-weight: 500;
 }
 
-.search-engine:hover {
+.search-engine:hover,
+.index-action:hover {
     background: var(--fill-3);
     color: var(--fg);
 }
@@ -1017,17 +998,15 @@ search-box:focus-within .search-shortcut {
     font-size: 20px;
 }
 
-.search-row .row-icon.app-icon:not(.is-letter) {
+.search-row .row-icon.app-icon:not(.is-letter),
+.index-icon.app-icon:not(.is-letter) {
     background: none;
 }
 
-.search-row .row-icon > img {
+.search-row .row-icon > img,
+.index-icon > img {
     width: 100%;
     height: 100%;
-}
-
-body.theme-dark .search-row .row-icon > img {
-    filter: drop-shadow(0 0 0.5px rgba(255, 255, 255, 0.6));
 }
 
 .row-icon-plain {
@@ -1039,7 +1018,8 @@ body.theme-dark .search-row .row-icon > img {
     color: var(--fg-2);
 }
 
-.row-icon-plain .icon {
+.row-icon-plain .icon,
+.index-first .icon {
     width: 16px;
     height: 16px;
 }
@@ -1064,7 +1044,9 @@ body.theme-dark .search-row .row-icon > img {
     font-weight: 500;
 }
 
-.row-text small {
+.row-text small,
+.row-sub,
+.row-value {
     color: var(--fg-3);
     font-size: 11px;
 }
@@ -1100,6 +1082,7 @@ body.theme-dark .search-row .row-icon > img {
     display: flex;
     align-items: flex-end;
     gap: 32px;
+    transition: translate 180ms var(--ease-out);
 }
 
 /* A soft shade under the index keeps small text readable on any picture and fades out above the headings. */
@@ -1223,11 +1206,6 @@ bookmark-index {
     opacity: 1;
 }
 
-.index-action:hover {
-    background: var(--fill-3);
-    color: var(--fg);
-}
-
 .index-list {
     display: grid;
     margin: 0;
@@ -1256,7 +1234,8 @@ bookmark-index {
     transition: background-color 160ms ease;
 }
 
-.index-link:hover {
+.index-link:hover,
+.index-link.drop-target {
     background: var(--fill-3);
 }
 
@@ -1273,17 +1252,9 @@ bookmark-index {
     font-size: 16px;
 }
 
-.index-icon.app-icon:not(.is-letter) {
-    background: none;
-}
-
-.index-icon > img {
-    width: 100%;
-    height: 100%;
-}
-
 /* A faint rim keeps dark favicons (GitHub, Vercel) visible on a dark picture. */
-body.theme-dark .index-icon > img {
+body.theme-dark .index-icon > img,
+body.theme-dark .search-row .row-icon > img {
     filter: drop-shadow(0 0 0.5px rgba(255, 255, 255, 0.6));
 }
 
@@ -1302,11 +1273,6 @@ body.theme-light .search-row .row-icon > img {
     font-size: 0.62em;
 }
 
-.index-first .icon {
-    width: 16px;
-    height: 16px;
-}
-
 .index-note {
     display: flex;
     height: 28px;
@@ -1322,10 +1288,6 @@ body.theme-light .search-row .row-icon > img {
 }
 
 /* The line shows where the dragged bookmark will land: above the upper half, below the lower half. */
-.index-link.drop-target {
-    background: var(--fill-3);
-}
-
 .index-link.drop-before {
     box-shadow: inset 0 2px 0 var(--fg);
 }
@@ -1337,10 +1299,6 @@ body.theme-light .search-row .row-icon > img {
 .index-group.drop-target {
     outline: 1.5px dashed var(--fg-2);
     outline-offset: 2px;
-}
-
-.index-group.drop-target .index-heading {
-    color: var(--fg);
 }
 
 wallpaper-badge {
@@ -1365,10 +1323,6 @@ search-box,
 .home-footer,
 backup-toast {
     --idle-fade: opacity 180ms var(--ease-out);
-}
-
-.home-footer {
-    transition: translate 180ms var(--ease-out);
 }
 
 .top-bar .glass,
@@ -1422,14 +1376,11 @@ settings-panel {
 
 .settings-window {
     width: min(820px, calc(100% - 32px));
-    max-width: none;
     height: min(580px, calc(100% - 64px));
     max-height: none;
     padding: 0;
     overflow: hidden;
-    border: 0;
     border-radius: 18px;
-    color: var(--fg);
 }
 
 /* A native modal: the browser centres it, makes the page inert and closes it on Escape or an outside click. */
@@ -1662,12 +1613,6 @@ label.setting-row {
     font-size: 13px;
 }
 
-.row-sub,
-.row-value {
-    color: var(--fg-3);
-    font-size: 11px;
-}
-
 .row-value {
     white-space: nowrap;
 }
@@ -1799,11 +1744,8 @@ label.setting-row {
 
 .modal {
     width: min(400px, calc(100% - 32px));
-    max-width: none;
     padding: 20px;
-    border: 0;
     border-radius: 16px;
-    color: var(--fg);
 }
 
 .modal[open],
@@ -1838,6 +1780,8 @@ label.setting-row {
 
 /* Dialogs and the settings window grow in and fade out in the top layer; the dimming fades on its own. */
 :is(.modal, .settings-window) {
+    max-width: none;
+    border: 0;
     opacity: 0;
     scale: 0.96;
     transition: opacity 200ms ease, scale 440ms var(--spring), display 200ms, overlay 200ms;
@@ -1924,7 +1868,8 @@ dialog::backdrop {
     box-shadow: inset 0 0 0 0.5px var(--danger), 0 0 0 3px rgba(255, 69, 58, 0.3);
 }
 
-.field-with-icon {
+.field-with-icon,
+.select-wrap {
     position: relative;
     display: block;
 }
@@ -1941,11 +1886,6 @@ dialog::backdrop {
 
 .field-with-icon input {
     padding-left: 32px;
-}
-
-.select-wrap {
-    position: relative;
-    display: block;
 }
 
 .select-wrap select {

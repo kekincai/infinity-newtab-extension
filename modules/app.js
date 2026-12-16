@@ -5,6 +5,9 @@
   var BOOKMARK_PROTOCOLS = /* @__PURE__ */ new Set(["http:", "https:", "chrome-extension:"]);
   var LOCAL_HOST = /^(localhost|.+\.localhost|.+\.local|\d{1,3}(\.\d{1,3}){3}|\[[\da-f:.]+\])$/i;
   var ROOT_FOLDER = "全部";
+  function clamp(value, minimum, maximum) {
+    return Math.min(maximum, Math.max(minimum, value));
+  }
   function escapeHtml(value) {
     return String(value ?? "").replaceAll("&", "&amp;").replaceAll("<", "&lt;").replaceAll(">", "&gt;").replaceAll('"', "&quot;").replaceAll("'", "&#039;");
   }
@@ -1430,13 +1433,14 @@
         throw new Error("视频无法播放，背景没有更改");
       });
     } finally {
-      if (video) {
-        video.pause();
-        video.removeAttribute("src");
-        video.load();
-      }
+      if (video) releaseVideo(video);
       URL.revokeObjectURL(url);
     }
+  }
+  function releaseVideo(video) {
+    video.pause();
+    video.removeAttribute("src");
+    video.load();
   }
   async function waitForVideo(video) {
     const { promise, resolve, reject } = Promise.withResolvers();
@@ -1654,6 +1658,21 @@
   }
   function notifyError(error, fallback = "操作失败") {
     notify(error instanceof Error && error.message ? error.message : fallback, "error");
+  }
+  async function withBusy(control, task, disable = true) {
+    if (control.classList.contains("is-busy")) return;
+    control.classList.add("is-busy");
+    control.setAttribute("aria-busy", "true");
+    if (disable) control.setAttribute("aria-disabled", "true");
+    try {
+      await task();
+    } catch (error) {
+      notifyError(error);
+    } finally {
+      control.classList.remove("is-busy");
+      control.removeAttribute("aria-busy");
+      if (disable) control.removeAttribute("aria-disabled");
+    }
   }
   function openMenu(items, at, label) {
     const menu = document.createElement("div");
@@ -1971,7 +1990,7 @@
       if (!select) return;
       const current = select.value;
       const selected = appStore.state.folders.includes(current) ? current : ROOT_FOLDER;
-      select.innerHTML = appStore.state.folders.map((item) => `<option value="${escapeHtml(item)}" ${item === selected ? "selected" : ""}>${escapeHtml(folderLabel(item))}</option>`).join("");
+      select.innerHTML = folderOptions(selected);
     };
     onOpen = (event) => {
       this.open(event.detail);
@@ -1998,7 +2017,7 @@
                     </label>
                     <label class="field">
                         <span>文件夹</span>
-                        <span class="select-wrap"><select name="folder">${appStore.state.folders.map((item) => `<option value="${escapeHtml(item)}" ${item === selected ? "selected" : ""}>${escapeHtml(folderLabel(item))}</option>`).join("")}</select></span>
+                        <span class="select-wrap"><select name="folder">${folderOptions(selected)}</select></span>
                     </label>
                     <details class="field-advanced" ${bookmark?.icon ? "open" : ""}>
                         <summary>自定义图标</summary>
@@ -2035,14 +2054,10 @@
         urlInput.removeAttribute("aria-invalid");
         urlInput.removeAttribute("aria-describedby");
       };
-      urlInput.addEventListener("input", () => {
+      [urlInput, iconInput].forEach((input) => input.addEventListener("input", () => {
         clearError();
         updatePreview();
-      });
-      iconInput.addEventListener("input", () => {
-        clearError();
-        updatePreview();
-      });
+      }));
       form.querySelector('input[name="name"]')?.addEventListener("input", clearError);
       form.querySelector('select[name="folder"]')?.addEventListener("change", clearError);
       form.querySelector(".cancel-dialog")?.addEventListener("click", () => this.close());
@@ -2093,6 +2108,9 @@
       this.editing = void 0;
     }
   };
+  function folderOptions(selected) {
+    return appStore.state.folders.map((item) => `<option value="${escapeHtml(item)}" ${item === selected ? "selected" : ""}>${escapeHtml(folderLabel(item))}</option>`).join("");
+  }
 
   // src/core/history.ts
   var TITLE_SEPARATOR = /\s+[-|–—·]\s+/;
@@ -2803,6 +2821,19 @@ fn fragmentMain(@builtin(position) position: vec4f) -> @location(0) vec4f {
     hdrMedia.addEventListener("change", listener);
     return () => hdrMedia.removeEventListener("change", listener);
   }
+  function watchPixelDensity(onChange) {
+    let media;
+    const arm = () => {
+      media = window.matchMedia(`(resolution: ${window.devicePixelRatio || 1}dppx)`);
+      media.addEventListener("change", listener, { once: true });
+    };
+    const listener = () => {
+      arm();
+      onChange();
+    };
+    arm();
+    return () => media.removeEventListener("change", listener);
+  }
   var HdrRimLayer = class {
     /** `onActivate` runs whenever the layer starts drawing, so its owner can measure the rims for it. */
     constructor(onActivate = () => void 0) {
@@ -2846,7 +2877,8 @@ fn fragmentMain(@builtin(position) position: vec4f) -> @location(0) vec4f {
     connect() {
       this.classObserver.observe(document.body, { attributeFilter: ["class"] });
       this.stopWatchingDisplay = onHdrDisplayChange(this.onDisplayChange);
-      this.watchDpr();
+      this.stopWatchingDpr?.();
+      this.stopWatchingDpr = watchPixelDensity(this.onResize);
       window.addEventListener("resize", this.onResize);
       this.onDisplayChange();
     }
@@ -2859,16 +2891,6 @@ fn fragmentMain(@builtin(position) position: vec4f) -> @location(0) vec4f {
       window.removeEventListener("resize", this.onResize);
       this.enabled = false;
       this.release();
-    }
-    watchDpr() {
-      this.stopWatchingDpr?.();
-      const media = window.matchMedia(`(resolution: ${window.devicePixelRatio || 1}dppx)`);
-      const onChange = () => {
-        this.watchDpr();
-        this.onResize();
-      };
-      media.addEventListener("change", onChange, { once: true });
-      this.stopWatchingDpr = () => media.removeEventListener("change", onChange);
     }
     release() {
       cancelAnimationFrame(this.drawFrame);
@@ -3145,9 +3167,6 @@ fn fragmentMain(@builtin(position) position: vec4f) -> @location(0) vec4f {
     context.putImageData(image, 0, 0);
     return canvas.toDataURL("image/png");
   }
-  function clamp(value, minimum, maximum) {
-    return Math.min(maximum, Math.max(minimum, value));
-  }
 
   // src/components/glass.ts
   var GLASS_SELECTOR = "[data-glass]";
@@ -3210,7 +3229,11 @@ fn fragmentMain(@builtin(position) position: vec4f) -> @location(0) vec4f {
       this.reducedTransparency = document.body.classList.contains("reduce-transparency");
       this.hdr.connect();
       this.scan();
-      this.watchDpr();
+      this.stopWatchingDpr?.();
+      this.stopWatchingDpr = watchPixelDensity(() => {
+        if (!this.reducedTransparency) this.tracked.forEach((_, element) => this.refract(element));
+        this.wake();
+      });
       this.mutationObserver.observe(document.body, { childList: true, subtree: true, attributes: true, attributeFilter: ["class", "hidden"] });
       this.listeners = new AbortController();
       const { signal } = this.listeners;
@@ -3302,18 +3325,6 @@ fn fragmentMain(@builtin(position) position: vec4f) -> @location(0) vec4f {
         element.style.removeProperty("--glass-backdrop");
         delete element.dataset.glassFilter;
       });
-    }
-    /** Rebuilds refraction maps when the window moves between displays with different pixel densities. */
-    watchDpr() {
-      this.stopWatchingDpr?.();
-      const media = window.matchMedia(`(resolution: ${window.devicePixelRatio || 1}dppx)`);
-      const onChange = () => {
-        this.watchDpr();
-        if (!this.reducedTransparency) this.tracked.forEach((_, element) => this.refract(element));
-        this.wake();
-      };
-      media.addEventListener("change", onChange, { once: true });
-      this.stopWatchingDpr = () => media.removeEventListener("change", onChange);
     }
     onPointerMove = (event) => {
       this.pointer = { x: event.clientX, y: event.clientY };
@@ -3793,15 +3804,15 @@ fn fragmentMain(@builtin(position) position: vec4f) -> @location(0) vec4f {
       const height = Math.max(1, this.view.scale * box.height);
       return {
         scale: round(this.view.scale),
-        x: round(clamp2((innerWidth / 2 - box.left - this.view.x) / width, 0, 1)),
-        y: round(clamp2((innerHeight / 2 - box.top - this.view.y) / height, 0, 1))
+        x: round(clamp((innerWidth / 2 - box.left - this.view.x) / width, 0, 1)),
+        y: round(clamp((innerHeight / 2 - box.top - this.view.y) / height, 0, 1))
       };
     }
     /** Shows a saved framing at once, fitted to the current window and picture. */
     show(framing) {
       this.stop();
       const box = this.box();
-      const scale = clamp2(framing.scale, this.minScale(), MAX_SCALE);
+      const scale = clamp(framing.scale, this.minScale(), MAX_SCALE);
       this.view = this.clamped({
         scale,
         x: innerWidth / 2 - box.left - framing.x * scale * box.width,
@@ -3827,7 +3838,7 @@ fn fragmentMain(@builtin(position) position: vec4f) -> @location(0) vec4f {
       }
       this.beginGesture();
       if (pinch) {
-        const step = clamp2(event.deltaY, -MAX_PINCH_STEP, MAX_PINCH_STEP);
+        const step = clamp(event.deltaY, -MAX_PINCH_STEP, MAX_PINCH_STEP);
         this.focus = { x: event.clientX, y: event.clientY };
         this.requestedScale *= Math.exp(-step / PINCH_UNITS);
         this.view = this.zoomedAbout(this.view, rubberBand(this.requestedScale, this.minScale()), this.focus);
@@ -3912,7 +3923,7 @@ fn fragmentMain(@builtin(position) position: vec4f) -> @location(0) vec4f {
     endGesture = () => {
       this.interacting = false;
       const minimum = this.minScale();
-      let scale = clamp2(this.view.scale, minimum, MAX_SCALE);
+      let scale = clamp(this.view.scale, minimum, MAX_SCALE);
       if (scale / minimum - 1 < SNAP && scale - minimum < Math.abs(scale - 1)) scale = minimum;
       else if (Math.abs(scale - 1) < SNAP) scale = 1;
       this.settleTo(this.clamped(this.zoomedAbout(this.view, scale, this.focus)));
@@ -3974,9 +3985,9 @@ fn fragmentMain(@builtin(position) position: vec4f) -> @location(0) vec4f {
       return [axis(box.left, box.width, innerWidth), axis(box.top, box.height, innerHeight)];
     }
     clamped(view) {
-      const scale = clamp2(view.scale, this.minScale(), MAX_SCALE);
+      const scale = clamp(view.scale, this.minScale(), MAX_SCALE);
       const [rangeX, rangeY] = this.ranges(scale);
-      return { scale, x: clamp2(view.x, rangeX.min, rangeX.max), y: clamp2(view.y, rangeY.min, rangeY.max) };
+      return { scale, x: clamp(view.x, rangeX.min, rangeX.max), y: clamp(view.y, rangeY.min, rangeY.max) };
     }
     /** Share of the window the picture covers. */
     coverage() {
@@ -4047,9 +4058,6 @@ fn fragmentMain(@builtin(position) position: vec4f) -> @location(0) vec4f {
   function sameFraming(left, right) {
     return Math.abs(left.scale - right.scale) < 1e-3 && Math.abs(left.x - right.x) < 1e-3 && Math.abs(left.y - right.y) < 1e-3;
   }
-  function clamp2(value, minimum, maximum) {
-    return Math.min(maximum, Math.max(minimum, value));
-  }
   function round(value) {
     return Math.round(value * 1e4) / 1e4;
   }
@@ -4092,6 +4100,13 @@ fn fragmentMain(@builtin(position) position: vec4f) -> @location(0) vec4f {
     ["wallpaper", "壁纸"],
     ["data", "数据"]
   ];
+  function sectionOf(name) {
+    return Object.keys(DEFAULT_SETTINGS).find((section) => name in DEFAULT_SETTINGS[section]);
+  }
+  function settingValue(settings, name) {
+    const section = sectionOf(name);
+    return section ? settings[section][name] : void 0;
+  }
   var SettingsPanel = class extends StoreElement {
     observedChanges = ["settings.appearance", "settings.wallpaper", "settings.layout", "bookmarks", "folders", "recentSearches"];
     narrow = matchMedia("(max-width: 760px)");
@@ -4364,21 +4379,21 @@ fn fragmentMain(@builtin(position) position: vec4f) -> @location(0) vec4f {
           pick.querySelector('input[type="file"]')?.click();
         });
       });
-      this.querySelector(".random-wallpaper")?.addEventListener("click", (event) => void this.withBusy(event.currentTarget, useOnlineWallpaper));
+      this.querySelector(".random-wallpaper")?.addEventListener("click", (event) => void withBusy(event.currentTarget, useOnlineWallpaper));
       const windowElement = this.querySelector(".settings-window");
       windowElement.addEventListener("dragover", this.onDragOver);
       windowElement.addEventListener("dragleave", this.onDragLeave);
       windowElement.addEventListener("drop", this.onDrop);
-      this.querySelector(".reset-wallpaper")?.addEventListener("click", (event) => void this.withBusy(event.currentTarget, resetWallpaper));
+      this.querySelector(".reset-wallpaper")?.addEventListener("click", (event) => void withBusy(event.currentTarget, resetWallpaper));
       this.querySelector(".reset-framing")?.addEventListener("click", () => {
         document.querySelector("wallpaper-surface")?.resetFraming();
         this.querySelector(".upload-wallpaper button")?.focus();
       });
       this.querySelectorAll(".export-data, .export-small").forEach((button) => {
-        button.addEventListener("click", () => void this.withBusy(button, () => backupService.createBackup(button.matches(".export-data"))));
+        button.addEventListener("click", () => void withBusy(button, () => backupService.createBackup(button.matches(".export-data"))));
       });
       this.querySelectorAll("[data-recover]").forEach((button) => {
-        button.addEventListener("click", () => void this.withBusy(button, async () => {
+        button.addEventListener("click", () => void withBusy(button, async () => {
           await recoverWallpaper(button.dataset.recover === "video" ? "video" : "image");
         }));
       });
@@ -4387,9 +4402,9 @@ fn fragmentMain(@builtin(position) position: vec4f) -> @location(0) vec4f {
         const file = input.files?.[0];
         input.value = "";
         const button = this.querySelector(".import-data button");
-        if (file) void this.withBusy(button, () => this.importData(file));
+        if (file) void withBusy(button, () => this.importData(file));
       });
-      this.querySelector(".reset-data")?.addEventListener("click", (event) => void this.withBusy(event.currentTarget, () => this.resetData()));
+      this.querySelector(".reset-data")?.addEventListener("click", (event) => void withBusy(event.currentTarget, () => this.resetData()));
     }
     selectPane(target) {
       this.activePane = target;
@@ -4487,24 +4502,9 @@ fn fragmentMain(@builtin(position) position: vec4f) -> @location(0) vec4f {
           if (!groupElement.contains(document.activeElement)) button.tabIndex = current || !hasValue && index === 0 ? 0 : -1;
         });
       });
-      const toggles = {
-        hdrHighlights: appearance.hdrHighlights,
-        reduceTransparency: appearance.reduceTransparency,
-        showClock: layout.showClock,
-        showSearch: layout.showSearch,
-        showBookmarks: layout.showBookmarks,
-        showStatus: layout.showStatus,
-        showRecent: layout.showRecent,
-        openInNewTab: layout.openInNewTab,
-        saveSearches: layout.saveSearches,
-        backupReminder: layout.backupReminder,
-        idleHide: wallpaper.idleHide,
-        pauseOnBattery: wallpaper.pauseOnBattery,
-        pauseWhenHidden: wallpaper.pauseWhenHidden,
-        sound: wallpaper.sound
-      };
       this.querySelectorAll("input[data-toggle]").forEach((input) => {
-        input.checked = toggles[input.dataset.toggle ?? ""] ?? input.checked;
+        const value = settingValue(settings, input.dataset.toggle ?? "");
+        if (typeof value === "boolean") input.checked = value;
       });
       const ranges = { blur: wallpaper.blur, overlay: wallpaper.overlay };
       this.querySelectorAll('input[type="range"]').forEach((input) => {
@@ -4520,21 +4520,6 @@ fn fragmentMain(@builtin(position) position: vec4f) -> @location(0) vec4f {
       if (resetFraming) resetFraming.hidden = isDefault(wallpaper.framing);
       const wallpaperName = this.querySelector(".wallpaper-name");
       if (wallpaperName) wallpaperName.textContent = wallpaperLabel(wallpaper);
-    }
-    async withBusy(control, task) {
-      if (control.classList.contains("is-busy")) return;
-      control.classList.add("is-busy");
-      control.setAttribute("aria-busy", "true");
-      control.setAttribute("aria-disabled", "true");
-      try {
-        await task();
-      } catch (error) {
-        notifyError(error);
-      } finally {
-        control.classList.remove("is-busy");
-        control.removeAttribute("aria-busy");
-        control.removeAttribute("aria-disabled");
-      }
     }
     async applySegment(name, value) {
       try {
@@ -4555,7 +4540,7 @@ fn fragmentMain(@builtin(position) position: vec4f) -> @location(0) vec4f {
       return this.openState && Boolean(card?.getClientRects().length);
     }
     useWallpaperFile(file) {
-      void this.withBusy(this.querySelector(".upload-wallpaper button"), () => useLocalWallpaper(file));
+      void withBusy(this.querySelector(".upload-wallpaper button"), () => useLocalWallpaper(file));
     }
     /**
      * Files dropped anywhere on the settings window are caught so Chrome does not
@@ -4595,7 +4580,7 @@ fn fragmentMain(@builtin(position) position: vec4f) -> @location(0) vec4f {
     /** The type control is a shortcut: video and image open the file picker, online fetches a new picture. */
     pickWallpaper(kind) {
       if (kind === "online") {
-        void this.withBusy(this.querySelector(".random-wallpaper"), useOnlineWallpaper);
+        void withBusy(this.querySelector(".random-wallpaper"), useOnlineWallpaper);
         return;
       }
       if (this.querySelector(".upload-wallpaper button")?.classList.contains("is-busy")) return;
@@ -4606,9 +4591,7 @@ fn fragmentMain(@builtin(position) position: vec4f) -> @location(0) vec4f {
     }
     async applyToggle(name, checked) {
       try {
-        if (name === "hdrHighlights" || name === "reduceTransparency") await appStore.updateSettings("appearance", { [name]: checked });
-        else if (["idleHide", "pauseOnBattery", "pauseWhenHidden", "sound"].includes(name)) await appStore.updateSettings("wallpaper", { [name]: checked });
-        else await appStore.updateSettings("layout", { [name]: checked });
+        await appStore.updateSettings(sectionOf(name) ?? "layout", { [name]: checked });
       } catch (error) {
         this.syncControls(appStore.state.settings);
         notifyError(error);
@@ -4628,11 +4611,7 @@ fn fragmentMain(@builtin(position) position: vec4f) -> @location(0) vec4f {
       const host = this.querySelector(".wallpaper-preview-media");
       if (host) {
         const video = host.querySelector("video");
-        if (video) {
-          video.pause();
-          video.removeAttribute("src");
-          video.load();
-        }
+        if (video) releaseVideo(video);
         host.replaceChildren();
         host.style.backgroundImage = "";
         delete host.dataset.key;
@@ -5246,10 +5225,7 @@ fn fragmentMain(@builtin(position) position: vec4f) -> @location(0) vec4f {
           candidateUrl = "";
         } else {
           if (token !== this.renderToken) return;
-          this.pictureTone = "dark";
-          this.commitMedia(host, null, "", "");
-          host.innerHTML = SCENE;
-          this.setPicture(SCENE_SIZE, SCENE_BACKDROP);
+          this.showScene(host);
         }
         this.appliedMediaKey = mediaKey;
         this.failedMediaKey = "";
@@ -5258,11 +5234,8 @@ fn fragmentMain(@builtin(position) position: vec4f) -> @location(0) vec4f {
       } catch (error) {
         if (token === this.renderToken) {
           if (!this.appliedMediaKey) {
-            this.commitMedia(host, null, "", "");
-            host.innerHTML = SCENE;
             this.appliedMediaKey = "gradient:";
-            this.pictureTone = "dark";
-            this.setPicture(SCENE_SIZE, SCENE_BACKDROP);
+            this.showScene(host);
           }
           this.syncPlayback();
           this.failedMediaKey = mediaKey;
@@ -5273,6 +5246,13 @@ fn fragmentMain(@builtin(position) position: vec4f) -> @location(0) vec4f {
         if (candidateUrl) URL.revokeObjectURL(candidateUrl);
         if (this.renderToken === token) this.pendingMediaKey = "";
       }
+    }
+    /** The built-in scene: the gradient wallpaper, and the fallback when nothing else has loaded. */
+    showScene(host) {
+      this.pictureTone = "dark";
+      this.commitMedia(host, null, "", "");
+      host.innerHTML = SCENE;
+      this.setPicture(SCENE_SIZE, SCENE_BACKDROP);
     }
     commitMedia(host, video, objectUrl, background) {
       const previousUrl = this.objectUrl;
@@ -5309,9 +5289,7 @@ fn fragmentMain(@builtin(position) position: vec4f) -> @location(0) vec4f {
       this.objectUrl = "";
     }
     disposeVideo(video) {
-      video.pause();
-      video.removeAttribute("src");
-      video.load();
+      releaseVideo(video);
       video.remove();
     }
   };
@@ -5493,26 +5471,13 @@ fn fragmentMain(@builtin(position) position: vec4f) -> @location(0) vec4f {
             <glass-system></glass-system>
         `;
       this.querySelector(".settings-trigger")?.addEventListener("click", () => this.settings?.open());
-      this.querySelector(".shuffle-wallpaper")?.addEventListener("click", (event) => void this.shuffleWallpaper(event.currentTarget));
+      this.querySelector(".shuffle-wallpaper")?.addEventListener("click", (event) => void withBusy(event.currentTarget, useOnlineWallpaper, false));
     }
     get search() {
       return this.querySelector("search-box");
     }
     get settings() {
       return this.querySelector("settings-panel");
-    }
-    async shuffleWallpaper(button) {
-      if (button.classList.contains("is-busy")) return;
-      button.classList.add("is-busy");
-      button.setAttribute("aria-busy", "true");
-      try {
-        await useOnlineWallpaper();
-      } catch (error) {
-        notifyError(error);
-      } finally {
-        button.classList.remove("is-busy");
-        button.removeAttribute("aria-busy");
-      }
     }
     /**
      * Any input brings the interface back and restarts the idle countdown. Input

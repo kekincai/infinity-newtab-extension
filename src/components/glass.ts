@@ -1,4 +1,4 @@
-import { type GlassRim, HdrRimLayer, MAX_RIMS } from './hdr-glass';
+import { type GlassRim, HdrRimLayer, MAX_RIMS, watchPixelDensity } from './hdr-glass';
 import { type OpticalShape, createRefractionMap, opticalShapeKey } from './liquid-optics';
 
 const GLASS_SELECTOR = '[data-glass]';
@@ -76,7 +76,12 @@ export class GlassSystem extends HTMLElement {
         this.reducedTransparency = document.body.classList.contains('reduce-transparency');
         this.hdr.connect();
         this.scan();
-        this.watchDpr();
+        // Rebuilds refraction maps when the window moves between displays with different pixel densities.
+        this.stopWatchingDpr?.();
+        this.stopWatchingDpr = watchPixelDensity(() => {
+            if (!this.reducedTransparency) this.tracked.forEach((_, element) => this.refract(element));
+            this.wake();
+        });
         this.mutationObserver.observe(document.body, { childList: true, subtree: true, attributes: true, attributeFilter: ['class', 'hidden'] });
         this.listeners = new AbortController();
         const { signal } = this.listeners;
@@ -176,19 +181,6 @@ export class GlassSystem extends HTMLElement {
             element.style.removeProperty('--glass-backdrop');
             delete element.dataset.glassFilter;
         });
-    }
-
-    /** Rebuilds refraction maps when the window moves between displays with different pixel densities. */
-    private watchDpr(): void {
-        this.stopWatchingDpr?.();
-        const media = window.matchMedia(`(resolution: ${window.devicePixelRatio || 1}dppx)`);
-        const onChange = () => {
-            this.watchDpr();
-            if (!this.reducedTransparency) this.tracked.forEach((_, element) => this.refract(element));
-            this.wake();
-        };
-        media.addEventListener('change', onChange, { once: true });
-        this.stopWatchingDpr = () => media.removeEventListener('change', onChange);
     }
 
     private readonly onPointerMove = (event: PointerEvent): void => {

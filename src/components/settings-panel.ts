@@ -3,9 +3,10 @@ import { exclusive } from '../core/coordinator';
 import { mediaStore } from '../core/media-store';
 import { storageBytesInUse } from '../core/storage';
 import { appStore } from '../core/store';
-import type { AppSettings } from '../core/types';
+import { DEFAULT_SETTINGS } from '../core/backup';
+import type { AppSettings, SettingsSection } from '../core/types';
 import { escapeHtml } from '../core/utils';
-import { mediaKindOf, recoverWallpaper, resetWallpaper, useLocalWallpaper, useOnlineWallpaper, wallpaperLabel } from '../core/wallpaper-service';
+import { mediaKindOf, recoverWallpaper, releaseVideo, resetWallpaper, useLocalWallpaper, useOnlineWallpaper, wallpaperLabel } from '../core/wallpaper-service';
 import { StoreElement } from './base';
 import { isDefault } from './wallpaper-framing';
 import type { WallpaperSurface } from './wallpaper-surface';
@@ -13,7 +14,7 @@ import { formatDate } from './dashboard-header';
 import { isHdrDisplay, onHdrDisplayChange } from './hdr-glass';
 import { ICONS, SETTINGS_GLYPHS } from './icons';
 import { ENGINES, SHORTCUT_LABEL } from './search-box';
-import { confirmAction, notify, notifyError } from './ui-layer';
+import { confirmAction, notify, notifyError, withBusy } from './ui-layer';
 
 type Pane = 'appearance' | 'widgets' | 'wallpaper' | 'data';
 type Option = [value: string, label: string];
@@ -26,6 +27,16 @@ const PANES: Array<[Pane, string]> = [
     ['wallpaper', '壁纸'],
     ['data', '数据']
 ];
+
+/** The settings section a key belongs to; no key name appears in two sections. */
+function sectionOf(name: string): SettingsSection | undefined {
+    return (Object.keys(DEFAULT_SETTINGS) as SettingsSection[]).find((section) => name in DEFAULT_SETTINGS[section]);
+}
+
+function settingValue(settings: AppSettings, name: string): unknown {
+    const section = sectionOf(name);
+    return section ? (settings[section] as unknown as Record<string, unknown>)[name] : undefined;
+}
 
 /** A macOS-style settings window. Every pane is built once and only synced afterwards. */
 export class SettingsPanel extends StoreElement {
@@ -324,22 +335,22 @@ export class SettingsPanel extends StoreElement {
                 pick.querySelector<HTMLInputElement>('input[type="file"]')?.click();
             });
         });
-        this.querySelector('.random-wallpaper')?.addEventListener('click', (event) => void this.withBusy(event.currentTarget as HTMLElement, useOnlineWallpaper));
+        this.querySelector('.random-wallpaper')?.addEventListener('click', (event) => void withBusy(event.currentTarget as HTMLElement, useOnlineWallpaper));
         const windowElement = this.querySelector<HTMLElement>('.settings-window')!;
         windowElement.addEventListener('dragover', this.onDragOver);
         windowElement.addEventListener('dragleave', this.onDragLeave);
         windowElement.addEventListener('drop', this.onDrop);
-        this.querySelector('.reset-wallpaper')?.addEventListener('click', (event) => void this.withBusy(event.currentTarget as HTMLElement, resetWallpaper));
+        this.querySelector('.reset-wallpaper')?.addEventListener('click', (event) => void withBusy(event.currentTarget as HTMLElement, resetWallpaper));
         this.querySelector('.reset-framing')?.addEventListener('click', () => {
             document.querySelector<WallpaperSurface>('wallpaper-surface')?.resetFraming();
             // The button hides once the framing is back to default; focus moves to its neighbour rather than being lost.
             this.querySelector<HTMLButtonElement>('.upload-wallpaper button')?.focus();
         });
         this.querySelectorAll<HTMLButtonElement>('.export-data, .export-small').forEach(button => {
-            button.addEventListener('click', () => void this.withBusy(button, () => backupService.createBackup(button.matches('.export-data'))));
+            button.addEventListener('click', () => void withBusy(button, () => backupService.createBackup(button.matches('.export-data'))));
         });
         this.querySelectorAll<HTMLButtonElement>('[data-recover]').forEach(button => {
-            button.addEventListener('click', () => void this.withBusy(button, async () => {
+            button.addEventListener('click', () => void withBusy(button, async () => {
                 await recoverWallpaper(button.dataset.recover === 'video' ? 'video' : 'image');
             }));
         });
@@ -348,9 +359,9 @@ export class SettingsPanel extends StoreElement {
             const file = input.files?.[0];
             input.value = '';
             const button = this.querySelector<HTMLElement>('.import-data button')!;
-            if (file) void this.withBusy(button, () => this.importData(file));
+            if (file) void withBusy(button, () => this.importData(file));
         });
-        this.querySelector('.reset-data')?.addEventListener('click', (event) => void this.withBusy(event.currentTarget as HTMLElement, () => this.resetData()));
+        this.querySelector('.reset-data')?.addEventListener('click', (event) => void withBusy(event.currentTarget as HTMLElement, () => this.resetData()));
     }
 
     private selectPane(target: Pane): void {
@@ -456,24 +467,9 @@ export class SettingsPanel extends StoreElement {
             });
         });
 
-        const toggles: Record<string, boolean> = {
-            hdrHighlights: appearance.hdrHighlights,
-            reduceTransparency: appearance.reduceTransparency,
-            showClock: layout.showClock,
-            showSearch: layout.showSearch,
-            showBookmarks: layout.showBookmarks,
-            showStatus: layout.showStatus,
-            showRecent: layout.showRecent,
-            openInNewTab: layout.openInNewTab,
-            saveSearches: layout.saveSearches,
-            backupReminder: layout.backupReminder,
-            idleHide: wallpaper.idleHide,
-            pauseOnBattery: wallpaper.pauseOnBattery,
-            pauseWhenHidden: wallpaper.pauseWhenHidden,
-            sound: wallpaper.sound
-        };
         this.querySelectorAll<HTMLInputElement>('input[data-toggle]').forEach((input) => {
-            input.checked = toggles[input.dataset.toggle ?? ''] ?? input.checked;
+            const value = settingValue(settings, input.dataset.toggle ?? '');
+            if (typeof value === 'boolean') input.checked = value;
         });
 
         const ranges: Record<string, number> = { blur: wallpaper.blur, overlay: wallpaper.overlay };
@@ -490,22 +486,6 @@ export class SettingsPanel extends StoreElement {
         if (resetFraming) resetFraming.hidden = isDefault(wallpaper.framing);
         const wallpaperName = this.querySelector<HTMLElement>('.wallpaper-name');
         if (wallpaperName) wallpaperName.textContent = wallpaperLabel(wallpaper);
-    }
-
-    private async withBusy(control: HTMLElement, task: () => Promise<void>): Promise<void> {
-        if (control.classList.contains('is-busy')) return;
-        control.classList.add('is-busy');
-        control.setAttribute('aria-busy', 'true');
-        control.setAttribute('aria-disabled', 'true');
-        try {
-            await task();
-        } catch (error) {
-            notifyError(error);
-        } finally {
-            control.classList.remove('is-busy');
-            control.removeAttribute('aria-busy');
-            control.removeAttribute('aria-disabled');
-        }
     }
 
     private async applySegment(name: string, value: string): Promise<void> {
@@ -529,7 +509,7 @@ export class SettingsPanel extends StoreElement {
     }
 
     private useWallpaperFile(file: File): void {
-        void this.withBusy(this.querySelector<HTMLElement>('.upload-wallpaper button')!, () => useLocalWallpaper(file));
+        void withBusy(this.querySelector<HTMLElement>('.upload-wallpaper button')!, () => useLocalWallpaper(file));
     }
 
     /**
@@ -574,7 +554,7 @@ export class SettingsPanel extends StoreElement {
     /** The type control is a shortcut: video and image open the file picker, online fetches a new picture. */
     private pickWallpaper(kind: string): void {
         if (kind === 'online') {
-            void this.withBusy(this.querySelector<HTMLElement>('.random-wallpaper')!, useOnlineWallpaper);
+            void withBusy(this.querySelector<HTMLElement>('.random-wallpaper')!, useOnlineWallpaper);
             return;
         }
         // Still reading the last file: a second picker would only have its choice dropped.
@@ -587,9 +567,7 @@ export class SettingsPanel extends StoreElement {
 
     private async applyToggle(name: string, checked: boolean): Promise<void> {
         try {
-            if (name === 'hdrHighlights' || name === 'reduceTransparency') await appStore.updateSettings('appearance', { [name]: checked });
-            else if (['idleHide', 'pauseOnBattery', 'pauseWhenHidden', 'sound'].includes(name)) await appStore.updateSettings('wallpaper', { [name]: checked });
-            else await appStore.updateSettings('layout', { [name]: checked });
+            await appStore.updateSettings(sectionOf(name) ?? 'layout', { [name]: checked });
         } catch (error) {
             this.syncControls(appStore.state.settings);
             notifyError(error);
@@ -611,11 +589,7 @@ export class SettingsPanel extends StoreElement {
         const host = this.querySelector<HTMLElement>('.wallpaper-preview-media');
         if (host) {
             const video = host.querySelector('video');
-            if (video) {
-                video.pause();
-                video.removeAttribute('src');
-                video.load();
-            }
+            if (video) releaseVideo(video);
             host.replaceChildren();
             host.style.backgroundImage = '';
             delete host.dataset.key;

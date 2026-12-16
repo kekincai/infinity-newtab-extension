@@ -137,6 +137,26 @@ export function notifyError(error: unknown, fallback = '操作失败'): void {
     notify(error instanceof Error && error.message ? error.message : fallback, 'error');
 }
 
+/**
+ * Runs a control's task once at a time and reports its failure. `disable` also marks
+ * the control unavailable while it runs (the shuffle button on the home screen stays as it is).
+ */
+export async function withBusy(control: HTMLElement, task: () => Promise<void>, disable = true): Promise<void> {
+    if (control.classList.contains('is-busy')) return;
+    control.classList.add('is-busy');
+    control.setAttribute('aria-busy', 'true');
+    if (disable) control.setAttribute('aria-disabled', 'true');
+    try {
+        await task();
+    } catch (error) {
+        notifyError(error);
+    } finally {
+        control.classList.remove('is-busy');
+        control.removeAttribute('aria-busy');
+        if (disable) control.removeAttribute('aria-disabled');
+    }
+}
+
 export type MenuItem =
     | { label: string; icon?: string; danger?: boolean; action: () => void }
     | { separator: true }

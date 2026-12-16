@@ -1,3 +1,5 @@
+import { clamp } from '../core/utils';
+
 export type OpticalShape = {
     width: number;
     height: number;
@@ -148,8 +150,4 @@ function imageDataUrl(image: ImageData): string {
     if (!context) return '';
     context.putImageData(image, 0, 0);
     return canvas.toDataURL('image/png');
-}
-
-function clamp(value: number, minimum: number, maximum: number): number {
-    return Math.min(maximum, Math.max(minimum, value));
 }

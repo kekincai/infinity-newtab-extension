@@ -95,6 +95,24 @@ export function onHdrDisplayChange(listener: () => void): () => void {
 }
 
 /**
+ * Calls `onChange` each time the window moves to a screen with another pixel density
+ * (the query matches only the current one, so it re-arms itself). Returns the stop function.
+ */
+export function watchPixelDensity(onChange: () => void): () => void {
+    let media: MediaQueryList;
+    const arm = (): void => {
+        media = window.matchMedia(`(resolution: ${window.devicePixelRatio || 1}dppx)`);
+        media.addEventListener('change', listener, { once: true });
+    };
+    const listener = (): void => {
+        arm();
+        onChange();
+    };
+    arm();
+    return () => media.removeEventListener('change', listener);
+}
+
+/**
  * A transparent full-window WebGPU layer that draws the rim light of every
  * glass control in extended range, so the highlights rise above SDR white on
  * HDR screens. It only exists on HDR displays with the setting on.
@@ -147,7 +165,8 @@ export class HdrRimLayer {
     connect(): void {
         this.classObserver.observe(document.body, { attributeFilter: ['class'] });
         this.stopWatchingDisplay = onHdrDisplayChange(this.onDisplayChange);
-        this.watchDpr();
+        this.stopWatchingDpr?.();
+        this.stopWatchingDpr = watchPixelDensity(this.onResize);
         window.addEventListener('resize', this.onResize);
         this.onDisplayChange();
     }
@@ -161,17 +180,6 @@ export class HdrRimLayer {
         window.removeEventListener('resize', this.onResize);
         this.enabled = false;
         this.release();
-    }
-
-    private watchDpr(): void {
-        this.stopWatchingDpr?.();
-        const media = window.matchMedia(`(resolution: ${window.devicePixelRatio || 1}dppx)`);
-        const onChange = () => {
-            this.watchDpr();
-            this.onResize();
-        };
-        media.addEventListener('change', onChange, { once: true });
-        this.stopWatchingDpr = () => media.removeEventListener('change', onChange);
     }
 
     private release(): void {
